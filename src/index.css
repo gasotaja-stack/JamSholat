@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-arabic: "Amiri", "Traditional Arabic", serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+  }
+}
+
+.font-arabic {
+  font-family: var(--font-arabic);
+}
+
+.tabular-clock {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes jws-marquee {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-jws-marquee {
+  display: inline-flex;
+  white-space: nowrap;
+  will-change: transform;
+  animation-name: jws-marquee;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-jws-marquee {
+    animation-duration: 120s !important;
+  }
+}
+
+/* Clean custom scrollbar for settings drawer */
+.jws-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.jws-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.jws-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+.jws-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.55);
+}
