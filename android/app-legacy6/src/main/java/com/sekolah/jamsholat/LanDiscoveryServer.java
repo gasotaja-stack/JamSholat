@@ -21,17 +21,44 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Layanan UDP Discovery ringan di port 8081 untuk STB Jasma agar aplikasi Jasma Admin
+ * Layanan UDP Discovery ringan di port 18574 untuk STB Jasma agar aplikasi Jasma Admin
  * di HP dapat menemukan STB secara otomatis pada satu segmen jaringan Wi-Fi/LAN,
- * Hotspot HP, maupun koneksi Wi-Fi Direct (P2P).
+ * Hotspot HP, maupun koneksi Wi-Fi Direct (P2P), termasuk saat STB memakai port HTTP manual.
  */
 public class LanDiscoveryServer {
     private static final String TAG = "LanDiscoveryServer";
-    public static final int DISCOVERY_PORT = 8081;
-    public static final int HTTP_PORT = 8080;
+    public static final int DISCOVERY_PORT = 18574;
+    public static final int HTTP_PORT = 18573;
     public static final String PROBE_MESSAGE = "DISCOVER_JASMA_STB_V1";
     private static final String PREFS_NAME = "JamSholatPrefs";
     private static final String KEY_CONFIG_JSON = "config_json";
+
+    public static int resolveConfiguredHttpPort(Context context) {
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String savedJson = prefs.getString(KEY_CONFIG_JSON, "{}");
+            JSONObject obj = new JSONObject(savedJson != null && !savedJson.trim().isEmpty() ? savedJson : "{}");
+            if (obj.optBoolean("customServerPortEnabled", false)) {
+                int port = obj.optInt("customServerPort", HTTP_PORT);
+                if (port >= 1024 && port <= 65535 && port != DISCOVERY_PORT) {
+                    return port;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return HTTP_PORT;
+    }
+
+    public static boolean isWebBrowserRestricted(Context context) {
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String savedJson = prefs.getString(KEY_CONFIG_JSON, "{}");
+            JSONObject obj = new JSONObject(savedJson != null && !savedJson.trim().isEmpty() ? savedJson : "{}");
+            return obj.optBoolean("restrictWebBrowserAccess", false);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
 
     private final Context context;
     private volatile boolean running = false;
@@ -112,7 +139,8 @@ public class LanDiscoveryServer {
             info.put("app", "JASMA_STB");
             info.put("mosqueName", settings.mosqueName);
             info.put("deviceName", settings.deviceName);
-            info.put("port", HTTP_PORT);
+            info.put("port", resolveConfiguredHttpPort(context));
+            info.put("restrictWebBrowserAccess", isWebBrowserRestricted(context));
             info.put("version", BuildConfig.VERSION_NAME);
             JSONArray ipsArr = new JSONArray();
             for (String ip : getLocalIpv4Addresses()) {

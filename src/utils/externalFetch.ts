@@ -17,8 +17,8 @@ function canUseLocalStbNetProxy(): boolean {
   const proto = window.location.protocol;
   const host = window.location.hostname;
   const port = window.location.port;
-  // Android 6 legacy STB serves UI from http://127.0.0.1:8080 (or LAN browser on port 8080)
-  return proto === 'http:' && (port === '8080' || host === '127.0.0.1' || host === 'localhost');
+  // Android 6 legacy STB serves UI from http://127.0.0.1:<port> (default 18573, or manual port / LAN remote)
+  return proto === 'http:' && (host === '127.0.0.1' || host === 'localhost' || port === '18573' || port === '8080' || Boolean(port));
 }
 
 /**

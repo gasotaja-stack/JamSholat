@@ -491,7 +491,7 @@ function transformHtmlForAndroid6(html) {
       var ver=cm?cm[1]:'tidak terdeteksi';
       box.innerHTML=
         '<div style="max-width:760px;margin:0 auto;border:1px solid #334155;border-radius:12px;padding:20px;background:#0f172a;">'+
-        '<h2 style="margin:0 0 8px 0;color:#34d399;font-size:20px;">Jasma v5.3 (Android 6) — Diagnostik WebView</h2>'+
+        '<h2 style="margin:0 0 8px 0;color:#34d399;font-size:20px;">Jasma v5.4 (Android 6) — Diagnostik WebView</h2>'+
         '<p style="margin:0 0 12px 0;color:#cbd5e1;font-size:14px;">Layar utama gagal dirender otomatis. Informasi di bawah membantu identifikasi kendala di STB:</p>'+
         '<div style="font-size:13px;line-height:1.6;background:#020617;padding:12px;border-radius:8px;border:1px solid #1e293b;word-break:break-word;">'+
         '<div><b>Alasan:</b> '+String(reason).replace(/</g,'&lt;')+'</div>'+

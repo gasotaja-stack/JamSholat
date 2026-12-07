@@ -32,8 +32,38 @@ import {
 } from './slideBuilder';
 
 const SYNC_CHANNEL_NAME = 'jam_sholat_digital_sync_v1';
-const STB_LOCAL_SERVER_ORIGIN = 'http://127.0.0.1:8080';
+export const DEFAULT_STB_HTTP_PORT = 18573;
+export const DEFAULT_STB_DISCOVERY_PORT = 18574;
 const STB_WIFI_HOST_STORAGE_KEY = 'jasma_admin_stb_wifi_host_v1';
+
+declare global {
+  interface Window {
+    __JASMA_STB_PORT__?: number;
+  }
+}
+
+export function getStbLocalServerOrigin(): string {
+  try {
+    if (typeof window !== 'undefined') {
+      const livePort = window.__JASMA_STB_PORT__;
+      if (typeof livePort === 'number' && livePort >= 1024 && livePort <= 65535) {
+        return `http://127.0.0.1:${livePort}`;
+      }
+    }
+    if (typeof navigator !== 'undefined' && navigator.userAgent) {
+      const match = navigator.userAgent.match(/JasmaStbPort\/(\d{4,5})/);
+      if (match) {
+        const parsed = Number(match[1]);
+        if (parsed >= 1024 && parsed <= 65535) {
+          return `http://127.0.0.1:${parsed}`;
+        }
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return `http://127.0.0.1:${DEFAULT_STB_HTTP_PORT}`;
+}
 const STB_ADMIN_PIN_STORAGE_KEY = 'jasma_admin_pin_v1';
 const STB_ADMIN_SESSION_STORAGE_KEY = 'jasma_admin_session_v1';
 export const SETTINGS_API_ENDPOINT = '/api/settings';
@@ -67,7 +97,7 @@ export function isAdminOnlyApp(): boolean {
 }
 
 /**
- * Normalizes a user-entered STB Wi-Fi host/IP (e.g. "192.168.1.25" -> "http://192.168.1.25:8080").
+ * Normalizes a user-entered STB Wi-Fi host/IP (e.g. "192.168.1.25" -> "http://192.168.1.25:18573").
  * Returns empty string if input is blank or invalid.
  */
 export function normalizeStbWifiHost(raw: string): string {
@@ -79,7 +109,7 @@ export function normalizeStbWifiHost(raw: string): string {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return '';
     }
-    const defaultPort = parsed.protocol === 'http:' && !parsed.port ? ':8080' : '';
+    const defaultPort = parsed.protocol === 'http:' && !parsed.port ? `:${DEFAULT_STB_HTTP_PORT}` : '';
     return `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : defaultPort}`;
   } catch {
     return '';
@@ -203,11 +233,11 @@ export function buildAdminAuthHeaders(
 
 /**
  * Resolves the embedded LocalAdminServer API URL.
- * - Inside dedicated Jasma Admin APK: targets the configured STB Wi-Fi host (http://<IP-STB>:8080),
+ * - Inside dedicated Jasma Admin APK: targets the configured STB Wi-Fi host (http://<IP-STB>:18573),
  *   or returns empty string if no Wi-Fi IP is configured yet.
- * - Inside native STB Capacitor WebView (TV/STB): targets http://127.0.0.1:8080 directly
+ * - Inside native STB Capacitor WebView (TV/STB): targets http://127.0.0.1:<activePort> directly
  *   so TV settings sync bi-directionally with LocalAdminServer's SharedPreferences.
- * - In remote browsers (HP accessing http://<STB-IP>:8080/#/admin) or web preview:
+ * - In remote browsers (HP accessing http://<STB-IP>:<port>/#/admin) or web preview:
  *   uses relative paths on the current origin.
  */
 export function resolveStbApiUrl(endpoint: string, explicitHost?: string): string {
@@ -221,7 +251,7 @@ export function resolveStbApiUrl(endpoint: string, explicitHost?: string): strin
   }
   try {
     if (Capacitor.isNativePlatform()) {
-      return `${STB_LOCAL_SERVER_ORIGIN}${endpoint}`;
+      return `${getStbLocalServerOrigin()}${endpoint}`;
     }
   } catch {
     // Fallback to relative path when Capacitor runtime is unavailable (e.g. SSR/Node)
@@ -692,6 +722,15 @@ export function normalizeConfig(rawInput: Partial<JwsConfig> & Record<string, un
       typeof parsed.bleAdminPin === 'string' && /^\d{4,6}$/.test(parsed.bleAdminPin.trim())
         ? parsed.bleAdminPin.trim()
         : DEFAULT_CONFIG.bleAdminPin,
+    customServerPortEnabled: parsed.customServerPortEnabled === true,
+    customServerPort: (() => {
+      const p = Number(parsed.customServerPort);
+      if (Number.isInteger(p) && p >= 1024 && p <= 65535 && p !== DEFAULT_STB_DISCOVERY_PORT) {
+        return p;
+      }
+      return DEFAULT_STB_HTTP_PORT;
+    })(),
+    restrictWebBrowserAccess: parsed.restrictWebBrowserAccess === true,
     corrections: {
       ...DEFAULT_CONFIG.corrections,
       ...(isPlainObject(parsed.corrections)
@@ -1199,6 +1238,31 @@ export async function postSettingsToApi(
       signal: controller.signal,
     });
     if (res.ok) {
+      try {
+        const okData = (await res.json()) as { portChanged?: boolean; newPort?: number };
+        if (okData?.portChanged && typeof okData.newPort === 'number' && okData.newPort >= 1024 && okData.newPort <= 65535) {
+          if (isAdminOnlyApp()) {
+            const currentHost = explicitHost ? normalizeStbWifiHost(explicitHost) : loadSavedStbWifiHost();
+            if (currentHost) {
+              try {
+                const parsedHost = new URL(currentHost);
+                const updatedHost = `${parsedHost.protocol}//${parsedHost.hostname}:${okData.newPort}`;
+                saveStbWifiHost(updatedHost);
+                const sess = loadSavedAdminSession();
+                if (sess && sess.via === 'wifi') {
+                  saveAdminSession({ ...sess, wifiHost: updatedHost });
+                }
+              } catch {
+                // Ignore host rewrite errors
+              }
+            }
+          } else {
+            window.__JASMA_STB_PORT__ = okData.newPort;
+          }
+        }
+      } catch {
+        // Ignore empty/non-JSON OK response
+      }
       return { ok: true, status: res.status };
     }
     let error: string | undefined;

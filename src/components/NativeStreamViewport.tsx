@@ -114,7 +114,7 @@ export const NativeStreamViewport: React.FC<NativeStreamViewportProps> = ({
         </p>
         <p className="text-xs text-stone-400 max-w-md break-all tabular-clock">{maskedUrl}</p>
         <p className="text-xs text-amber-200/90 max-w-md leading-relaxed">
-          Protokol RTSP diputar secara langsung melalui mesin video native (Media3 ExoPlayer) pada <strong>APK STB v5.3+</strong> (Android 6 &amp; Android 7+). Browser desktop/HP tidak mendukung pemutaran RTSP secara langsung; pastikan juga STB sudah terpasang <strong>APK v5.3</strong> (bukan hanya update dist.zip).
+          Protokol RTSP diputar secara langsung melalui mesin video native (Media3 ExoPlayer) pada <strong>APK STB v5.4+</strong> (Android 6 &amp; Android 7+). Browser desktop/HP tidak mendukung pemutaran RTSP secara langsung; pastikan juga STB sudah terpasang <strong>APK v5.4</strong> (bukan hanya update dist.zip).
         </p>
       </div>
     );

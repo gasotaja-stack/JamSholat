@@ -620,7 +620,7 @@ public class BleAdminPlugin extends Plugin {
         }
         JSObject res = new JSObject();
         res.put("ips", arr);
-        res.put("port", LanDiscoveryServer.HTTP_PORT);
+        res.put("port", LanDiscoveryServer.resolveConfiguredHttpPort(getContext()));
         call.resolve(res);
     }
 
@@ -654,19 +654,23 @@ public class BleAdminPlugin extends Plugin {
                 byte[] probeBytes = LanDiscoveryServer.PROBE_MESSAGE.getBytes(StandardCharsets.UTF_8);
                 List<InetAddress> broadcasts = LanDiscoveryServer.getLocalBroadcastAddresses();
 
-                // Kirim 2 kali (awal & tengah) agar tahan packet loss Wi-Fi
+                // Kirim 2 kali (awal & tengah) ke port discovery v5.4+ (18574) dan legacy v5.3 (8081)
+                // agar aplikasi Jasma Admin tetap bisa menemukan STB versi baru maupun lama!
+                int[] discoveryPorts = new int[]{LanDiscoveryServer.DISCOVERY_PORT, 8081};
                 long deadline = System.currentTimeMillis() + 1800L;
                 for (int round = 0; round < 2; round++) {
                     for (InetAddress bcast : broadcasts) {
-                        try {
-                            DatagramPacket pkt = new DatagramPacket(
-                                    probeBytes,
-                                    probeBytes.length,
-                                    bcast,
-                                    LanDiscoveryServer.DISCOVERY_PORT
-                            );
-                            udpSocket.send(pkt);
-                        } catch (Exception ignored) {
+                        for (int discPort : discoveryPorts) {
+                            try {
+                                DatagramPacket pkt = new DatagramPacket(
+                                        probeBytes,
+                                        probeBytes.length,
+                                        bcast,
+                                        discPort
+                                );
+                                udpSocket.send(pkt);
+                            } catch (Exception ignored) {
+                            }
                         }
                     }
 
@@ -727,6 +731,9 @@ public class BleAdminPlugin extends Plugin {
                     continue;
                 }
                 JSObject probed = probeHttpStbInfo(candidateIp, LanDiscoveryServer.HTTP_PORT);
+                if (probed == null) {
+                    probed = probeHttpStbInfo(candidateIp, 8080);
+                }
                 if (probed != null) {
                     foundByIp.put(candidateIp, probed);
                 }
@@ -756,6 +763,8 @@ public class BleAdminPlugin extends Plugin {
             conn.setConnectTimeout(450);
             conn.setReadTimeout(450);
             conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("User-Agent", "JasmaAdminApp/" + BuildConfig.VERSION_NAME);
+            conn.setRequestProperty("X-Jasma-Client", "jasma-admin-app");
             if (conn.getResponseCode() != 200) {
                 return null;
             }

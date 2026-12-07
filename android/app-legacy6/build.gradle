@@ -8,8 +8,8 @@ android {
         applicationId "com.sekolah.jamsholat"
         minSdk 23
         targetSdk 33
-        versionCode 8
-        versionName "5.3-android6"
+        versionCode 9
+        versionName "5.4-android6"
         aaptOptions {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }

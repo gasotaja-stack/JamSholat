@@ -6,6 +6,8 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -36,9 +38,10 @@ public class MainActivity extends Activity {
     private static final String PREFS_NAME = "JamSholatPrefs";
     private static final String KEY_USE_CUSTOM_WEB = "use_custom_web";
     private static final String KEY_WEB_UPDATE_APK_VERSION = "web_update_apk_version";
-    private static final int LOCAL_PORT = 8080;
     private static final long DOUBLE_BACK_EXIT_WINDOW_MS = 2500L;
 
+    private int activeHttpPort = LanDiscoveryServer.HTTP_PORT;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private WebView webView;
     private TextView errorOverlay;
     private LocalAdminServer adminServer;
@@ -66,20 +69,32 @@ public class MainActivity extends Activity {
         }
 
         String serverStartupError = null;
-        // 1. Jalankan seluruh server lokal STB terlebih dahulu sebelum WebView memuat http://127.0.0.1:8080
+        activeHttpPort = LanDiscoveryServer.resolveConfiguredHttpPort(this);
+        // 1. Jalankan seluruh server lokal STB terlebih dahulu sebelum WebView memuat http://127.0.0.1:<port>
         try {
-            adminServer = new LocalAdminServer(this, LOCAL_PORT);
+            adminServer = new LocalAdminServer(this, activeHttpPort);
             adminServer.start();
         } catch (Exception e) {
-            serverStartupError = "Gagal memulai LocalAdminServer (port " + LOCAL_PORT + "): " + e.getMessage();
-            Log.e(TAG, serverStartupError, e);
+            if (activeHttpPort != LanDiscoveryServer.HTTP_PORT) {
+                try {
+                    activeHttpPort = LanDiscoveryServer.HTTP_PORT;
+                    adminServer = new LocalAdminServer(this, activeHttpPort);
+                    adminServer.start();
+                } catch (Exception e2) {
+                    serverStartupError = "Gagal memulai LocalAdminServer (port " + activeHttpPort + "): " + e2.getMessage();
+                    Log.e(TAG, serverStartupError, e2);
+                }
+            } else {
+                serverStartupError = "Gagal memulai LocalAdminServer (port " + activeHttpPort + "): " + e.getMessage();
+                Log.e(TAG, serverStartupError, e);
+            }
         }
 
         try {
             lanDiscoveryServer = new LanDiscoveryServer(this);
             lanDiscoveryServer.start();
         } catch (Exception e) {
-            Log.e(TAG, "Gagal memulai LanDiscoveryServer di UDP port 8081", e);
+            Log.e(TAG, "Gagal memulai LanDiscoveryServer di UDP port " + LanDiscoveryServer.DISCOVERY_PORT, e);
         }
 
         try {
@@ -186,20 +201,20 @@ public class MainActivity extends Activity {
             showNativeDiagnostic(serverStartupError);
         } else {
             webView.clearCache(true);
-            webView.loadUrl("http://127.0.0.1:" + LOCAL_PORT + "/#/");
+            webView.loadUrl("http://127.0.0.1:" + activeHttpPort + "/#/");
         }
     }
 
     private void showNativeDiagnostic(String reason) {
         runOnUiThread(() -> {
             if (errorOverlay == null) return;
-            String text = "Jasma v5 (Android 6) — Diagnostik Native STB\n\n"
+            String text = "Jasma v5.4 (Android 6) — Diagnostik Native STB\n\n"
                     + reason + "\n\n"
                     + "Android SDK: " + Build.VERSION.SDK_INT + " (" + Build.VERSION.RELEASE + ")\n"
                     + "WebView Chrome: " + detectedWebViewVersion + "\n"
-                    + "Endpoint Lokal: http://127.0.0.1:" + LOCAL_PORT + "/#/\n\n"
+                    + "Endpoint Lokal: http://127.0.0.1:" + activeHttpPort + "/#/\n\n"
                     + "Coba tutup aplikasi (tekan Back 2x) lalu buka ulang. "
-                    + "Jika tetap gagal, pastikan tidak ada aplikasi lain yang memakai port 8080.";
+                    + "Jika tetap gagal, pastikan tidak ada aplikasi lain yang memakai port " + activeHttpPort + ".";
             errorOverlay.setText(text);
             errorOverlay.setVisibility(View.VISIBLE);
         });
@@ -295,12 +310,53 @@ public class MainActivity extends Activity {
         }
     }
 
+    public void scheduleServerPortRestart(int newPort) {
+        if (newPort < 1024 || newPort > 65535 || newPort == LanDiscoveryServer.DISCOVERY_PORT) {
+            return;
+        }
+        mainHandler.postDelayed(() -> {
+            int previousPort = activeHttpPort;
+            if (newPort == previousPort && adminServer != null) {
+                return;
+            }
+            if (adminServer != null) {
+                try {
+                    adminServer.stop();
+                } catch (Exception ignored) {
+                }
+                adminServer = null;
+            }
+            try {
+                adminServer = new LocalAdminServer(this, newPort);
+                adminServer.start();
+                activeHttpPort = newPort;
+            } catch (Exception e) {
+                Log.e(TAG, "Gagal memindahkan LocalAdminServer ke port " + newPort + ", kembali ke " + previousPort, e);
+                try {
+                    adminServer = new LocalAdminServer(this, previousPort);
+                    adminServer.start();
+                    activeHttpPort = previousPort;
+                } catch (Exception ignored) {
+                }
+            }
+            if (webView != null) {
+                webView.clearCache(true);
+                webView.loadUrl("http://127.0.0.1:" + activeHttpPort + "/?v=" + System.currentTimeMillis() + "#/");
+            }
+            Toast.makeText(
+                    MainActivity.this,
+                    "Port server STB aktif di :" + activeHttpPort,
+                    Toast.LENGTH_SHORT
+            ).show();
+        }, 600L);
+    }
+
     public void loadCustomWebFolder() {
         runOnUiThread(() -> {
             if (webView != null) {
                 webView.clearCache(true);
                 // Pakai query cache-buster agar WebView Android 6 benar-benar memuat ulang HTML/JS baru (bukan sekadar hash navigation no-op)
-                webView.loadUrl("http://127.0.0.1:" + LOCAL_PORT + "/?v=" + System.currentTimeMillis() + "#/");
+                webView.loadUrl("http://127.0.0.1:" + activeHttpPort + "/?v=" + System.currentTimeMillis() + "#/");
             }
         });
     }

@@ -82,6 +82,20 @@ public class LocalAdminServer extends NanoHTTPD {
             return withCors(newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, ""));
         }
 
+        // 00. Pembatasan akses browser publik opsional (jika aktif, hanya izinkan layar TV lokal 127.0.0.1 & Aplikasi Jasma Admin)
+        if (LanDiscoveryServer.isWebBrowserRestricted(context)
+                && !isLocalhostRequest(session)
+                && !isJasmaAdminAppRequest(session)) {
+            if (uri.startsWith("/api/")) {
+                return authErrorResponse(
+                        Response.Status.FORBIDDEN,
+                        "Akses dari browser publik sedang dibatasi oleh admin masjid. Gunakan Aplikasi Jasma Admin resmi atau atur langsung di TV STB.",
+                        "BROWSER_RESTRICTED"
+                );
+            }
+            return buildBrowserRestrictedHtmlResponse();
+        }
+
         // 0a. Proxy HTTPS read-only (khusus host cuaca & wilayah publik) untuk mengatasi CA root Android 6 yang kadaluarsa
         if ("/api/net-proxy".equals(uri) && Method.GET.equals(method)) {
             return handleAllowlistedNetProxy(session);
@@ -163,11 +177,22 @@ public class LocalAdminServer extends NanoHTTPD {
 
                 prefs.edit().putString(KEY_CONFIG_JSON, mergedJson).apply();
 
+                int nextPort = LanDiscoveryServer.resolveConfiguredHttpPort(context);
+                int activePort = getListeningPort();
+                boolean portChanged = activePort > 0 && nextPort != activePort;
+
                 if (context instanceof MainActivity) {
                     ((MainActivity) context).reloadWebSettings(mergedJson);
+                    if (portChanged) {
+                        ((MainActivity) context).scheduleServerPortRestart(nextPort);
+                    }
                 }
 
-                return jsonResponse(Response.Status.OK, new JSONObject().put("status", "ok"));
+                JSONObject okRes = new JSONObject().put("status", "ok");
+                if (portChanged) {
+                    okRes.put("portChanged", true).put("newPort", nextPort);
+                }
+                return jsonResponse(Response.Status.OK, okRes);
             } catch (Exception e) {
                 Log.e(TAG, "Gagal menyimpan pengaturan", e);
                 return errorJsonResponse(Response.Status.BAD_REQUEST,
@@ -1150,8 +1175,44 @@ public class LocalAdminServer extends NanoHTTPD {
     private Response withCors(Response res) {
         res.addHeader("Access-Control-Allow-Origin", "*");
         res.addHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-        res.addHeader("Access-Control-Allow-Headers", "Content-Type, Accept, Range, X-Media-Filename, X-Admin-Pin, X-Admin-Token");
+        res.addHeader("Access-Control-Allow-Headers", "Content-Type, Accept, Range, X-Media-Filename, X-Admin-Pin, X-Admin-Token, X-Jasma-Client");
         res.addHeader("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length");
+        return res;
+    }
+
+    private boolean isLocalhostRequest(IHTTPSession session) {
+        String ip = session.getRemoteIpAddress();
+        return "127.0.0.1".equals(ip)
+                || "::1".equals(ip)
+                || "0:0:0:0:0:0:0:1".equals(ip)
+                || "localhost".equalsIgnoreCase(ip);
+    }
+
+    private boolean isJasmaAdminAppRequest(IHTTPSession session) {
+        Map<String, String> headers = session.getHeaders();
+        if (headers == null) return false;
+        String clientHeader = headers.get("x-jasma-client");
+        if ("jasma-admin-app".equalsIgnoreCase(clientHeader != null ? clientHeader.trim() : "")) {
+            return true;
+        }
+        String ua = headers.get("user-agent");
+        return ua != null && ua.contains("JasmaAdminApp");
+    }
+
+    private Response buildBrowserRestrictedHtmlResponse() {
+        String html = "<!doctype html><html lang='id'><head><meta charset='utf-8'/>"
+                + "<meta name='viewport' content='width=device-width,initial-scale=1'/>"
+                + "<title>Akses Browser Dibatasi — Jasma STB</title></head>"
+                + "<body style='margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
+                + "background:#071411;color:#f5f5f4;font-family:sans-serif;padding:24px;'>"
+                + "<div style='max-width:460px;background:#0b201b;border:1px solid #065f46;border-radius:16px;padding:28px;text-align:center;'>"
+                + "<h2 style='margin:0 0 10px 0;color:#fbbf24;font-size:20px;'>Akses Browser Publik Dibatasi</h2>"
+                + "<p style='margin:0;color:#d6d3d1;font-size:14px;line-height:1.6;'>"
+                + "Admin masjid mengaktifkan pembatasan akses browser pada STB Jam Sholat ini. "
+                + "Gunakan <b>Aplikasi Jasma Admin</b> resmi atau buka pengaturan langsung di layar TV STB."
+                + "</p></div></body></html>";
+        Response res = newFixedLengthResponse(Response.Status.FORBIDDEN, "text/html; charset=utf-8", html);
+        res.addHeader("Cache-Control", "no-store");
         return res;
     }
 

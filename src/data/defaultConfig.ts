@@ -137,6 +137,9 @@ export const DEFAULT_CONFIG: JwsConfig = {
   bleAdminEnabled: true,
   bleDeviceName: 'JASMA-STB',
   bleAdminPin: '1234',
+  customServerPortEnabled: false,
+  customServerPort: 18573,
+  restrictWebBrowserAccess: false,
   quotes: [
     {
       id: 'q1',

@@ -7,8 +7,8 @@ android {
         applicationId "com.sekolah.jamsholat"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 8
-        versionName "5.3"
+        versionCode 9
+        versionName "5.4"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -24,15 +24,15 @@ android {
         stb {
             dimension "appMode"
             applicationId "com.sekolah.jamsholat"
-            versionCode 8
-            versionName "5.3"
+            versionCode 9
+            versionName "5.4"
             buildConfigField "boolean", "IS_ADMIN_ONLY_APP", "false"
         }
         admin {
             dimension "appMode"
             applicationId "com.sekolah.jamsholat.admin"
-            versionCode 8
-            versionName "5.3-admin"
+            versionCode 9
+            versionName "5.4-admin"
             buildConfigField "boolean", "IS_ADMIN_ONLY_APP", "true"
         }
     }

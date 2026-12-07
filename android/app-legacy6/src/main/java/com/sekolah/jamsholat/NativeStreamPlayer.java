@@ -270,7 +270,7 @@ public class NativeStreamPlayer {
                     .setAllowCrossProtocolRedirects(true)
                     .setConnectTimeoutMs(10_000)
                     .setReadTimeoutMs(12_000)
-                    .setUserAgent("JasmaSTB/5.3");
+                    .setUserAgent("JasmaSTB/5.4");
             return new HlsMediaSource.Factory(httpFactory)
                     .setAllowChunklessPreparation(true)
                     .createMediaSource(mediaItem);

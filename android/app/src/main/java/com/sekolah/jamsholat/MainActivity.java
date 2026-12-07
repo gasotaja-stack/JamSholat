@@ -4,6 +4,8 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
@@ -27,6 +29,8 @@ public class MainActivity extends BridgeActivity {
     private BleAdminServer bleAdminServer;
     private LanDiscoveryServer lanDiscoveryServer;
     private NativeStreamPlayer nativeStreamPlayer;
+    private int activeHttpPort = LanDiscoveryServer.HTTP_PORT;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private long lastBackPressedMs = 0L;
 
     @Override
@@ -45,6 +49,11 @@ public class MainActivity extends BridgeActivity {
                 }
             } else {
                 // Mode TV/STB: jaga layar tetap menyala, fullscreen kiosk, & izinkan autoplay media bersuara
+                activeHttpPort = LanDiscoveryServer.resolveConfiguredHttpPort(this);
+                String ua = settings.getUserAgentString();
+                if (ua == null || !ua.contains("JasmaStbPort/")) {
+                    settings.setUserAgentString((ua != null ? ua : "") + " JasmaStbPort/" + activeHttpPort);
+                }
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 settings.setMediaPlaybackRequiresUserGesture(false);
                 applyStbImmersiveFullscreen();
@@ -53,6 +62,7 @@ public class MainActivity extends BridgeActivity {
                 nativeStreamPlayer.attach();
             }
         } else if (!BuildConfig.IS_ADMIN_ONLY_APP) {
+            activeHttpPort = LanDiscoveryServer.resolveConfiguredHttpPort(this);
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             applyStbImmersiveFullscreen();
             setupStbDoubleBackGuard();
@@ -63,18 +73,13 @@ public class MainActivity extends BridgeActivity {
             return;
         }
 
-        try {
-            adminServer = new LocalAdminServer(this, 8080);
-            adminServer.start();
-        } catch (Exception e) {
-            Log.e(TAG, "Gagal menjalankan LocalAdminServer di port 8080", e);
-        }
+        startLocalAdminServerOnPort(activeHttpPort);
 
         try {
             lanDiscoveryServer = new LanDiscoveryServer(this);
             lanDiscoveryServer.start();
         } catch (Exception e) {
-            Log.e(TAG, "Gagal memulai LanDiscoveryServer di UDP port 8081", e);
+            Log.e(TAG, "Gagal memulai LanDiscoveryServer di UDP port " + LanDiscoveryServer.DISCOVERY_PORT, e);
         }
 
         try {
@@ -198,6 +203,64 @@ public class MainActivity extends BridgeActivity {
                 prefs.edit().putBoolean(KEY_USE_CUSTOM_WEB, false).apply();
             }
         });
+    }
+
+    private boolean startLocalAdminServerOnPort(int port) {
+        try {
+            LocalAdminServer server = new LocalAdminServer(this, port);
+            server.start();
+            adminServer = server;
+            activeHttpPort = port;
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "Gagal menjalankan LocalAdminServer di port " + port, e);
+            if (port != LanDiscoveryServer.HTTP_PORT) {
+                try {
+                    LocalAdminServer fallback = new LocalAdminServer(this, LanDiscoveryServer.HTTP_PORT);
+                    fallback.start();
+                    adminServer = fallback;
+                    activeHttpPort = LanDiscoveryServer.HTTP_PORT;
+                    return true;
+                } catch (Exception e2) {
+                    Log.e(TAG, "Gagal fallback LocalAdminServer ke port default " + LanDiscoveryServer.HTTP_PORT, e2);
+                }
+            }
+            return false;
+        }
+    }
+
+    public void scheduleServerPortRestart(int newPort) {
+        if (BuildConfig.IS_ADMIN_ONLY_APP || newPort < 1024 || newPort > 65535 || newPort == LanDiscoveryServer.DISCOVERY_PORT) {
+            return;
+        }
+        mainHandler.postDelayed(() -> {
+            int previousPort = activeHttpPort;
+            if (newPort == previousPort && adminServer != null) {
+                return;
+            }
+            if (adminServer != null) {
+                try {
+                    adminServer.stop();
+                } catch (Exception ignored) {
+                }
+                adminServer = null;
+            }
+            boolean ok = startLocalAdminServerOnPort(newPort);
+            if (!ok && previousPort != newPort) {
+                startLocalAdminServerOnPort(previousPort);
+            }
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(
+                        "window.__JASMA_STB_PORT__ = " + activeHttpPort + ";",
+                        null
+                );
+            }
+            Toast.makeText(
+                    MainActivity.this,
+                    "Port server STB aktif di :" + activeHttpPort,
+                    Toast.LENGTH_SHORT
+            ).show();
+        }, 600L);
     }
 
     public void reloadWebSettings(String json) {

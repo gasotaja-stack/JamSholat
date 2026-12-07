@@ -356,7 +356,7 @@ export const BleRemotePanel: React.FC<BleRemotePanelProps> = ({
     if (!normalized) {
       setWifiStatus({
         ok: false,
-        text: 'Masukkan alamat IP STB yang valid (contoh: 192.168.1.25 atau 192.168.49.1:8080).',
+        text: 'Masukkan alamat IP STB yang valid (contoh: 192.168.1.25 atau 192.168.49.1:18573).',
       });
       return;
     }
@@ -1025,7 +1025,7 @@ export const BleRemotePanel: React.FC<BleRemotePanelProps> = ({
                 type="text"
                 value={wifiInput}
                 onChange={(e) => setWifiInput(e.target.value)}
-                placeholder="Contoh: 192.168.1.25 atau 192.168.49.1:8080"
+                placeholder="Contoh: 192.168.1.25 atau 192.168.49.1:18573"
                 className="flex-1 px-3 py-2 rounded-lg bg-[#0B1714] border border-emerald-900/70 text-sm text-white tabular-clock focus:outline-none focus:border-emerald-400"
               />
               <button
@@ -1160,6 +1160,102 @@ export const BleRemotePanel: React.FC<BleRemotePanelProps> = ({
               </button>
             </div>
           </label>
+        </div>
+
+        {/* KEAMANAN PORT SERVER & PEMBATASAN BROWSER PUBLIK */}
+        <div className="p-3.5 rounded-xl bg-[#0B1714] border border-emerald-900/60 space-y-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>Keamanan Port Server &amp; Akses Browser STB</span>
+          </div>
+
+          {/* 1. Opsi Port Default (18573) / Port Manual */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-stone-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.customServerPortEnabled === true}
+                  onChange={(e) =>
+                    onPatchConfig({
+                      customServerPortEnabled: e.target.checked,
+                      customServerPort: config.customServerPort || 18573,
+                    })
+                  }
+                  className="w-4 h-4 rounded accent-amber-400 cursor-pointer"
+                />
+                <span>Gunakan Port Server Manual (Opsional)</span>
+              </label>
+              <span className="text-[11px] text-emerald-300 tabular-clock">
+                Port Aktif:{' '}
+                <strong>
+                  {config.customServerPortEnabled ? config.customServerPort || 18573 : 18573}
+                </strong>
+              </span>
+            </div>
+
+            {config.customServerPortEnabled ? (
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                <input
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  value={config.customServerPort || 18573}
+                  onChange={(e) => {
+                    const num = Math.round(Number(e.target.value));
+                    if (Number.isFinite(num)) {
+                      onPatchConfig({ customServerPort: num });
+                    }
+                  }}
+                  onBlur={() => {
+                    const p = Number(config.customServerPort);
+                    if (!Number.isInteger(p) || p < 1024 || p > 65535 || p === 18574) {
+                      onPatchConfig({ customServerPort: 18573 });
+                      onNotice(
+                        'Port server harus di rentang 1024–65535 (selain 18574 untuk Discovery). Dikembalikan ke 18573.'
+                      );
+                    }
+                  }}
+                  className="sm:col-span-4 px-3 py-1.5 rounded-lg bg-[#07110E] border border-emerald-900/70 text-sm text-white tabular-clock focus:outline-none focus:border-amber-400"
+                />
+                <p className="sm:col-span-8 text-[11px] text-stone-400 leading-relaxed">
+                  Rentang <code className="text-stone-200">1024–65535</code> (selain{' '}
+                  <code className="text-stone-200">18574</code>). Setelah klik{' '}
+                  <strong className="text-stone-200">Simpan</strong>, STB otomatis berpindah ke port
+                  baru dan HP Admin tetap menemukannya otomatis lewat{' '}
+                  <strong className="text-stone-200">Scan Otomatis STB</strong>.
+                </p>
+              </div>
+            ) : (
+              <p className="text-[11px] text-stone-400 leading-relaxed">
+                Memakai port non-standar bawaan <code className="text-emerald-300">18573</code>{' '}
+                (HTTP) &amp; <code className="text-emerald-300">18574</code> (Scan Otomatis) agar
+                tidak bentrok dengan port umum 8080. Centang opsi di atas kapan saja jika ingin
+                mengganti port manual.
+              </p>
+            )}
+          </div>
+
+          {/* 2. Pembatasan Akses dari Browser Publik */}
+          <div className="pt-2.5 border-t border-emerald-900/50 space-y-1.5">
+            <label className="inline-flex items-start gap-2 text-xs font-medium text-stone-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.restrictWebBrowserAccess === true}
+                onChange={(e) => onPatchConfig({ restrictWebBrowserAccess: e.target.checked })}
+                className="w-4 h-4 mt-0.5 rounded accent-amber-400 cursor-pointer shrink-0"
+              />
+              <span>
+                Batasi Akses dari Browser Biasa (Hanya Izinkan Aplikasi Jasma Admin &amp; Layar TV STB)
+              </span>
+            </label>
+            <p className="text-[11px] text-stone-400 leading-relaxed pl-6">
+              Jika dicentang, browser biasa (Chrome/Safari di HP atau laptop di Wi-Fi masjid) akan
+              ditolak (HTTP 403) saat mencoba membuka alamat IP STB. Kontrol tetap berjalan penuh
+              lewat <strong className="text-stone-200">Aplikasi Jasma Admin</strong> maupun
+              langsung di <strong className="text-stone-200">Layar TV STB</strong>.
+            </p>
+          </div>
         </div>
 
         {/* STATUS LIVE SERVER STB (KHUSUS KETIKA DIBUKA DI APK STB, BUKAN APK ADMIN) */}

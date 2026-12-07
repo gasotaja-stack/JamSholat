@@ -300,7 +300,8 @@ public final class AccountStore {
             "scheduledMedia", "remotePlayCommand"
     ));
     private static final Set<String> REMOTE_FIELDS = new HashSet<>(Arrays.asList(
-            "bleAdminEnabled", "bleDeviceName", "bleAdminPin"
+            "bleAdminEnabled", "bleDeviceName", "bleAdminPin",
+            "customServerPortEnabled", "customServerPort", "restrictWebBrowserAccess"
     ));
 
     public static Set<String> allowedConfigKeysFor(Permissions perms) {

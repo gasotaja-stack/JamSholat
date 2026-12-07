@@ -4104,7 +4104,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <>
                       <Wifi className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-300 shrink-0" />
                       <span className="hidden sm:inline tabular-clock">
-                        Wi-Fi: {wifiHost.replace(/^https?:\/\//, '').replace(/:8080$/, '')}
+                        Wi-Fi: {wifiHost.replace(/^https?:\/\//, '')}
                       </span>
                       <span className="sm:hidden">Wi-Fi Aktif</span>
                     </>

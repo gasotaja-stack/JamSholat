@@ -248,10 +248,13 @@ export interface JwsConfig {
   youtubeLiveEnabled: boolean;
   youtubeLiveMuted: boolean;
   youtubeLiveUrl: string;
-  // Bluetooth BLE Admin Server (STB)
+  // Bluetooth BLE Admin Server & Keamanan Jaringan (STB)
   bleAdminEnabled: boolean;
   bleDeviceName: string;
   bleAdminPin: string;
+  customServerPortEnabled: boolean;
+  customServerPort: number; // 1024..65535 (default 18573, bukan 18574)
+  restrictWebBrowserAccess: boolean; // jika true, hanya TV lokal & Aplikasi Jasma Admin yang diizinkan
   quotes: QuoteItem[];
   finance: FinanceReport;
   friday: FridaySchedule;
