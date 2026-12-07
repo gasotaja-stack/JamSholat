@@ -2,6 +2,7 @@ package com.sekolah.jamsholat;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
@@ -32,6 +33,9 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
     private static final String TAG = "JasmaLegacy6";
+    private static final String PREFS_NAME = "JamSholatPrefs";
+    private static final String KEY_USE_CUSTOM_WEB = "use_custom_web";
+    private static final String KEY_WEB_UPDATE_APK_VERSION = "web_update_apk_version";
     private static final int LOCAL_PORT = 8080;
     private static final long DOUBLE_BACK_EXIT_WINDOW_MS = 2500L;
 
@@ -40,6 +44,7 @@ public class MainActivity extends Activity {
     private LocalAdminServer adminServer;
     private LanDiscoveryServer lanDiscoveryServer;
     private BleAdminServer bleAdminServer;
+    private NativeStreamPlayer nativeStreamPlayer;
     private long lastBackPressedMs = 0L;
     private String detectedWebViewVersion = "tidak terdeteksi";
     private boolean mainFrameHadError = false;
@@ -50,6 +55,15 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyImmersiveFullscreen();
+
+        // Jika pengguna baru saja memasang APK versi lebih baru, reset web_update lama agar aset APK baru langsung aktif!
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_USE_CUSTOM_WEB, false)) {
+            int webUpdateApkVer = prefs.getInt(KEY_WEB_UPDATE_APK_VERSION, 0);
+            if (BuildConfig.VERSION_CODE > webUpdateApkVer) {
+                prefs.edit().putBoolean(KEY_USE_CUSTOM_WEB, false).apply();
+            }
+        }
 
         String serverStartupError = null;
         // 1. Jalankan seluruh server lokal STB terlebih dahulu sebelum WebView memuat http://127.0.0.1:8080
@@ -165,6 +179,9 @@ public class MainActivity extends Activity {
         root.addView(errorOverlay);
         setContentView(root);
 
+        nativeStreamPlayer = new NativeStreamPlayer(this, webView, Color.parseColor("#020617"));
+        nativeStreamPlayer.attach();
+
         if (serverStartupError != null) {
             showNativeDiagnostic(serverStartupError);
         } else {
@@ -211,6 +228,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (nativeStreamPlayer != null) {
+            nativeStreamPlayer.onResume();
+        }
         if (webView != null) {
             webView.onResume();
         }
@@ -219,6 +239,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (nativeStreamPlayer != null) {
+            nativeStreamPlayer.onPause();
+        }
         if (webView != null) {
             webView.onPause();
         }
@@ -276,7 +299,8 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (webView != null) {
                 webView.clearCache(true);
-                webView.loadUrl("http://127.0.0.1:" + LOCAL_PORT + "/#/");
+                // Pakai query cache-buster agar WebView Android 6 benar-benar memuat ulang HTML/JS baru (bukan sekadar hash navigation no-op)
+                webView.loadUrl("http://127.0.0.1:" + LOCAL_PORT + "/?v=" + System.currentTimeMillis() + "#/");
             }
         });
     }
@@ -306,6 +330,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (nativeStreamPlayer != null) {
+            nativeStreamPlayer.destroy();
+            nativeStreamPlayer = null;
+        }
         if (lanDiscoveryServer != null) {
             lanDiscoveryServer.stop();
             lanDiscoveryServer = null;

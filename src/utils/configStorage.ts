@@ -251,9 +251,15 @@ function isSafeMediaOrLink(value: unknown): value is string {
   if (!trimmed) return true;
   if (trimmed.startsWith('/')) return true;
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return true;
+  if (/^rtsps?:\/\/[^\s/]+/i.test(trimmed)) return true;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    return (
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'rtsp:' ||
+      parsed.protocol === 'rtsps:'
+    );
   } catch {
     return false;
   }

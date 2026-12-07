@@ -4,6 +4,7 @@ import {
   isAdminOnlyApp,
   resolveStbApiUrl,
 } from './configStorage';
+import { isNativeStreamUrl, isRtspUrl } from './nativeStreamPlayer';
 
 const DB_NAME = 'jws_video_media_db';
 const DB_VERSION = 1;
@@ -230,6 +231,18 @@ export function isSafeHttpUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isSafeMediaStreamUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (isSafeHttpUrl(trimmed)) return true;
+  return isRtspUrl(trimmed);
+}
+
+export function isLiveStreamUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  return Boolean(extractYoutubeEmbedUrl(trimmed, true)) || isNativeStreamUrl(trimmed);
 }
 
 export function extractYoutubeEmbedUrl(rawUrl: string, muted = true): string | null {

@@ -45,7 +45,11 @@ import {
 } from './utils/configStorage';
 import { soundEngine } from './utils/soundEngine';
 import { findTriggeredScheduledMedia } from './utils/scheduledMedia';
-import { extractYoutubeEmbedUrl } from './utils/videoStore';
+import { isLiveStreamUrl } from './utils/videoStore';
+import {
+  isNativeStreamPlayerAvailable,
+  isNativeStreamUrl,
+} from './utils/nativeStreamPlayer';
 import { PrayerStrip } from './components/PrayerStrip';
 import { JumbotronShowcase } from './components/JumbotronShowcase';
 import { PhaseOverlay } from './components/PhaseOverlay';
@@ -98,6 +102,7 @@ export default function App() {
   );
   const [glassBgFailed, setGlassBgFailed] = useState<Record<string, boolean>>({});
   const [glassBackdropEl, setGlassBackdropEl] = useState<HTMLDivElement | null>(null);
+  const [jumbotronNativeStreamActive, setJumbotronNativeStreamActive] = useState(false);
 
   const prevPhaseRef = useRef<JwsPhase>('normal');
   const hideTimerRef = useRef<number | null>(null);
@@ -506,6 +511,32 @@ export default function App() {
     }
   };
 
+  const suspendJumbotronNativeStream =
+    route === 'admin' ||
+    settingsOpen ||
+    monthlyOpen ||
+    phaseState.phase !== 'normal' ||
+    Boolean(activeMedia);
+  const activeMediaIsNativeStream = Boolean(
+    route !== 'admin' &&
+      activeMedia &&
+      phaseState.phase === 'normal' &&
+      activeMedia.item.mediaKind === 'video' &&
+      activeMedia.item.sourceType === 'url' &&
+      isNativeStreamUrl(activeMedia.item.url)
+  );
+  const nativeBackdropActive =
+    route !== 'admin' &&
+    isNativeStreamPlayerAvailable() &&
+    (activeMediaIsNativeStream || (!suspendJumbotronNativeStream && jumbotronNativeStreamActive));
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('jasma-native-stream-active', nativeBackdropActive);
+    return () => {
+      document.documentElement.classList.remove('jasma-native-stream-active');
+    };
+  }, [nativeBackdropActive]);
+
   // ROUTE 2: #/admin — Dedicated Remote Settings Page (or standalone Jasma Admin app)
   if (route === 'admin') {
     return (
@@ -567,49 +598,66 @@ export default function App() {
     ? activeSlideBg
     : fallbackWallpapers[0];
 
+  const rootInlineStyle = nativeBackdropActive
+    ? {
+        ...typographyVars,
+        ...(customStyle.enabled && customStyle.root
+          ? { color: customStyle.root.color, backgroundColor: 'transparent' }
+          : { backgroundColor: 'transparent' }),
+      }
+    : { ...typographyVars, ...(customStyle.enabled ? customStyle.root : undefined) };
+
   return (
     <div
       onMouseMove={pokeControls}
       onClick={pokeControls}
-      style={{ ...typographyVars, ...(customStyle.enabled ? customStyle.root : undefined) }}
-      className={`relative h-screen w-screen overflow-hidden flex flex-col select-none ${theme.rootBg}`}
+      style={rootInlineStyle}
+      className={`relative h-screen w-screen overflow-hidden flex flex-col select-none ${
+        nativeBackdropActive ? 'bg-transparent' : theme.rootBg
+      }`}
     >
       {/* Seamless Full-Screen Slide Wallpaper & Video/Live Portal Backdrop for Glass & Transparent Themes */}
       {theme.isGlass && (
-        <div className="absolute inset-0 z-0 overflow-hidden bg-[#06120F]">
-          <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-            <AnimatePresence initial={false} mode="sync">
-              {!glassBgFailed[ambientGlassBg] ? (
-                <motion.img
-                  key={ambientGlassBg}
-                  src={ambientGlassBg}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  onError={() =>
-                    setGlassBgFailed((prev) => ({ ...prev, [ambientGlassBg]: true }))
-                  }
-                  initial={{ opacity: 0, scale: 1.03 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
-              ) : (
-                <motion.div
-                  key={`glass-fallback-${ambientGlassBg}`}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.6 }}
-                  className="absolute inset-0"
-                  style={{
-                    background:
-                      'radial-gradient(circle at 30% 25%, #123c31 0%, #081c17 55%, #040d0b 100%)',
-                  }}
-                />
-              )}
-            </AnimatePresence>
-          </div>
+        <div
+          className={`absolute inset-0 z-0 overflow-hidden ${
+            nativeBackdropActive ? 'bg-transparent' : 'bg-[#06120F]'
+          }`}
+        >
+          {!nativeBackdropActive && (
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+              <AnimatePresence initial={false} mode="sync">
+                {!glassBgFailed[ambientGlassBg] ? (
+                  <motion.img
+                    key={ambientGlassBg}
+                    src={ambientGlassBg}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    onError={() =>
+                      setGlassBgFailed((prev) => ({ ...prev, [ambientGlassBg]: true }))
+                    }
+                    initial={{ opacity: 0, scale: 1.03 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
+                    className="absolute inset-0 w-full h-full object-cover"
+                  />
+                ) : (
+                  <motion.div
+                    key={`glass-fallback-${ambientGlassBg}`}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.6 }}
+                    className="absolute inset-0"
+                    style={{
+                      background:
+                        'radial-gradient(circle at 30% 25%, #123c31 0%, #081c17 55%, #040d0b 100%)',
+                    }}
+                  />
+                )}
+              </AnimatePresence>
+            </div>
+          )}
           {/* Portal target: Video Slides & YouTube Live render full-screen right here behind Header, Strip & Footer */}
           <div ref={setGlassBackdropEl} className="absolute inset-0 z-10 overflow-hidden" />
         </div>
@@ -759,53 +807,65 @@ export default function App() {
               <VolumeX className="w-4 h-4 text-stone-400" />
             )}
           </button>
-          {Boolean(extractYoutubeEmbedUrl(config.youtubeLiveUrl, true)) && (
-            <button
-              type="button"
-              onClick={() =>
-                commitConfig((prev) => ({
-                  ...prev,
-                  youtubeLiveEnabled: !prev.youtubeLiveEnabled,
-                }))
-              }
-              title={
-                config.youtubeLiveEnabled
-                  ? 'Matikan Mode Siaran Langsung Penuh (kembali ke slideshow)'
-                  : 'Aktifkan Mode Siaran Langsung Penuh'
-              }
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                config.youtubeLiveEnabled
-                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                  : 'hover:bg-white/15 text-stone-200'
-              }`}
-            >
-              <Radio
-                className={`w-4 h-4 ${
-                  config.youtubeLiveEnabled ? 'text-white animate-pulse' : 'text-rose-400'
+          {(() => {
+            const hasLiveUrl = isLiveStreamUrl(config.youtubeLiveUrl);
+            const isLiveOn = hasLiveUrl && config.youtubeLiveEnabled;
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  if (hasLiveUrl) {
+                    commitConfig((prev) => ({
+                      ...prev,
+                      youtubeLiveEnabled: !prev.youtubeLiveEnabled,
+                    }));
+                  } else {
+                    setSettingsOpen(true);
+                  }
+                }}
+                title={
+                  !hasLiveUrl
+                    ? 'Siaran Langsung (atur tautan YouTube / RTSP / HLS di Pengaturan)'
+                    : isLiveOn
+                      ? 'Matikan Mode Siaran Langsung Penuh (kembali ke slideshow)'
+                      : 'Aktifkan Mode Siaran Langsung Penuh'
+                }
+                aria-label={isLiveOn ? 'Matikan Siaran Langsung' : 'Siaran Langsung'}
+                className={`p-2 rounded-md transition-colors cursor-pointer ${
+                  isLiveOn
+                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                    : 'hover:bg-white/15 text-stone-200'
                 }`}
-              />
-              <span className="hidden sm:inline">
-                {config.youtubeLiveEnabled ? 'Live Aktif' : 'Siaran Langsung'}
-              </span>
-            </button>
-          )}
+              >
+                <Radio
+                  className={`w-4 h-4 ${
+                    isLiveOn
+                      ? 'text-white animate-pulse'
+                      : hasLiveUrl
+                        ? 'text-rose-400'
+                        : 'text-stone-400'
+                  }`}
+                />
+              </button>
+            );
+          })()}
           <button
             type="button"
             onClick={() => setMonthlyOpen(true)}
             title="Jadwal Sholat Bulanan"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-white/15 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer"
+            aria-label="Jadwal Sholat Bulanan"
+            className="p-2 rounded-md hover:bg-white/15 transition-colors cursor-pointer"
           >
             <CalendarDays className="w-4 h-4 text-amber-300" />
-            <span className="hidden sm:inline">Jadwal Bulanan</span>
           </button>
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
             title="Pengaturan Lengkap (Tampilan, Jadwal, Konten, Koneksi & Akun)"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-white/15 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer"
+            aria-label="Pengaturan"
+            className="p-2 rounded-md hover:bg-white/15 transition-colors cursor-pointer"
           >
             <Settings className="w-4 h-4 text-emerald-300" />
-            <span className="hidden sm:inline">Pengaturan</span>
           </button>
           <button
             type="button"
@@ -849,9 +909,12 @@ export default function App() {
                 holidays={holidays}
                 prayers={todayPrayers}
                 dayOfWeek={now.getDay()}
+                theme={theme}
                 isGlassTheme={Boolean(theme.isGlass)}
                 glassBackdropEl={glassBackdropEl}
+                suspendNativeStream={suspendJumbotronNativeStream}
                 onActiveBgChange={handleActiveSlideBgChange}
+                onNativeStreamActiveChange={setJumbotronNativeStreamActive}
                 onToggleYoutubeLiveMute={handleToggleYoutubeLiveMute}
               />
             </div>
@@ -864,9 +927,12 @@ export default function App() {
                 holidays={holidays}
                 prayers={todayPrayers}
                 dayOfWeek={now.getDay()}
+                theme={theme}
                 isGlassTheme={Boolean(theme.isGlass)}
                 glassBackdropEl={glassBackdropEl}
+                suspendNativeStream={suspendJumbotronNativeStream}
                 onActiveBgChange={handleActiveSlideBgChange}
+                onNativeStreamActiveChange={setJumbotronNativeStreamActive}
                 onToggleYoutubeLiveMute={handleToggleYoutubeLiveMute}
               />
             </div>
@@ -913,9 +979,12 @@ export default function App() {
                 holidays={holidays}
                 prayers={todayPrayers}
                 dayOfWeek={now.getDay()}
+                theme={theme}
                 isGlassTheme={Boolean(theme.isGlass)}
                 glassBackdropEl={glassBackdropEl}
+                suspendNativeStream={suspendJumbotronNativeStream}
                 onActiveBgChange={handleActiveSlideBgChange}
+                onNativeStreamActiveChange={setJumbotronNativeStreamActive}
                 onToggleYoutubeLiveMute={handleToggleYoutubeLiveMute}
               />
             </div>
@@ -928,9 +997,12 @@ export default function App() {
                 holidays={holidays}
                 prayers={todayPrayers}
                 dayOfWeek={now.getDay()}
+                theme={theme}
                 isGlassTheme={Boolean(theme.isGlass)}
                 glassBackdropEl={glassBackdropEl}
+                suspendNativeStream={suspendJumbotronNativeStream}
                 onActiveBgChange={handleActiveSlideBgChange}
+                onNativeStreamActiveChange={setJumbotronNativeStreamActive}
                 onToggleYoutubeLiveMute={handleToggleYoutubeLiveMute}
               />
             </div>
@@ -1034,9 +1106,12 @@ export default function App() {
                   holidays={holidays}
                   prayers={todayPrayers}
                   dayOfWeek={now.getDay()}
+                  theme={theme}
                   isGlassTheme={Boolean(theme.isGlass)}
                   glassBackdropEl={glassBackdropEl}
+                  suspendNativeStream={suspendJumbotronNativeStream}
                   onActiveBgChange={handleActiveSlideBgChange}
+                  onNativeStreamActiveChange={setJumbotronNativeStreamActive}
                   onToggleYoutubeLiveMute={handleToggleYoutubeLiveMute}
                 />
               </div>
@@ -1067,9 +1142,12 @@ export default function App() {
                 holidays={holidays}
                 prayers={todayPrayers}
                 dayOfWeek={now.getDay()}
+                theme={theme}
                 isGlassTheme={Boolean(theme.isGlass)}
                 glassBackdropEl={glassBackdropEl}
+                suspendNativeStream={suspendJumbotronNativeStream}
                 onActiveBgChange={handleActiveSlideBgChange}
+                onNativeStreamActiveChange={setJumbotronNativeStreamActive}
                 onToggleYoutubeLiveMute={handleToggleYoutubeLiveMute}
               />
             </div>

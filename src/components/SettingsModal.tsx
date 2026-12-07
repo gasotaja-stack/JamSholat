@@ -83,7 +83,8 @@ import {
   isSlideTypeEnabled,
   normalizeSlideOrder,
 } from '../utils/slideBuilder';
-import { extractYoutubeEmbedUrl, isSafeHttpUrl } from '../utils/videoStore';
+import { isLiveStreamUrl, isSafeHttpUrl } from '../utils/videoStore';
+import { isHlsUrl, isRtspUrl } from '../utils/nativeStreamPlayer';
 import {
   clearAdminSession,
   fetchSettingsWithStatus,
@@ -2878,7 +2879,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div>
                       <div className="flex items-center gap-2">
                         <p className="text-xs sm:text-sm font-semibold text-white">
-                          Mode Siaran Langsung Penuh (YouTube Live)
+                          Mode Siaran Langsung Penuh (YouTube / RTSP / HLS)
                         </p>
                         <span
                           className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${config.youtubeLiveEnabled
@@ -2890,7 +2891,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </span>
                       </div>
                       <p className="text-[11px] text-stone-400 mt-0.5 leading-relaxed">
-                        Aktifkan untuk menampilkan siaran langsung penuh menggantikan slideshow tanpa perlu menghapus tautan saat dimatikan.
+                        Aktifkan untuk menampilkan siaran langsung penuh (YouTube Live, kamera CCTV / IP Camera <code className="text-emerald-300">rtsp://</code>, atau stream HLS <code className="text-emerald-300">.m3u8</code>) menggantikan slideshow.
                       </p>
                     </div>
                   </div>
@@ -2914,12 +2915,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
                   <label className="block space-y-1 sm:col-span-7">
-                    <span className="text-xs text-stone-300">Tautan YouTube Live / Video</span>
+                    <span className="text-xs text-stone-300">Tautan YouTube Live / RTSP / HLS (.m3u8)</span>
                     <input
-                      type="url"
+                      type="text"
                       value={config.youtubeLiveUrl}
                       onChange={(e) => patch({ youtubeLiveUrl: e.target.value })}
-                      placeholder="https://www.youtube.com/watch?v=... atau https://youtu.be/..."
+                      placeholder="https://youtube.com/watch?v=... atau rtsp://user:pass@192.168.1.10:554/stream"
                       className="w-full px-3.5 py-2 rounded-lg bg-[#0B1714] border border-emerald-900/70 text-sm text-white focus:outline-none focus:border-amber-400"
                     />
                   </label>
@@ -2953,14 +2954,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
+                {(isRtspUrl(config.youtubeLiveUrl) || isHlsUrl(config.youtubeLiveUrl)) && (
+                  <p className="text-[11px] text-emerald-300">
+                    Terdeteksi:{' '}
+                    <strong>
+                      {isRtspUrl(config.youtubeLiveUrl) ? 'Alamat RTSP' : 'Stream HLS (.m3u8)'}
+                    </strong>{' '}
+                    — diputar langsung melalui pemutar video native STB (Android 6 &amp; Android 7+) dengan rekoneksi otomatis.
+                  </p>
+                )}
+
                 <p className="text-[11px] text-stone-400">
-                  Tip: Pada browser desktop, jika opsi <strong className="text-stone-200">Bersuara</strong> sempat diblokir kebijakan autoplay browser, cukup klik sekali di layar TV atau gunakan aplikasi Android STB yang sudah mengizinkan putar otomatis bersuara.
+                  Tip: Mendukung YouTube Live, kamera CCTV / IP Camera (<code className="text-stone-200">rtsp://user:pass@ip:554/...</code>), serta stream <code className="text-stone-200">.m3u8</code>. Untuk RTSP, pastikan STB dan kamera berada pada jaringan lokal/Wi-Fi yang saling terhubung.
                 </p>
 
                 {config.youtubeLiveEnabled &&
-                  !extractYoutubeEmbedUrl(config.youtubeLiveUrl, true) && (
+                  !isLiveStreamUrl(config.youtubeLiveUrl) && (
                     <p className="text-xs text-amber-300">
-                      Masukkan tautan YouTube yang valid agar siaran langsung penuh dapat diputar di jumbotron.
+                      Masukkan tautan YouTube, RTSP (rtsp://...), atau HLS (.m3u8) yang valid agar siaran langsung penuh dapat diputar di jumbotron.
                     </p>
                   )}
               </div>

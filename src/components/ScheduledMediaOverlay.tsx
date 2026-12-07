@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Film, Music, Play, Volume2, VolumeX, X } from 'lucide-react';
 import { ScheduledMediaItem } from '../types/jws';
 import { formatCountdown } from '../utils/prayerTimes';
@@ -8,6 +8,8 @@ import {
   isSafeHttpUrl,
   resolvePlayableMediaUrl,
 } from '../utils/videoStore';
+import { isNativeStreamUrl, nativeStreamPlayer } from '../utils/nativeStreamPlayer';
+import { NativeStreamViewport } from './NativeStreamViewport';
 
 interface ScheduledMediaOverlayProps {
   item: ScheduledMediaItem;
@@ -23,8 +25,12 @@ export const ScheduledMediaOverlay: React.FC<ScheduledMediaOverlayProps> = ({
   onFinish,
 }) => {
   const mediaRef = useRef<HTMLVideoElement & HTMLAudioElement>(null);
+  const isNativeStream =
+    item.mediaKind === 'video' && item.sourceType === 'url' && isNativeStreamUrl(item.url);
+  const useTransparentNativeLayer = isNativeStream && nativeStreamPlayer.isAvailable();
+
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(
-    item.sourceType === 'url' && isSafeHttpUrl(item.url)
+    item.sourceType === 'url' && !isNativeStream && isSafeHttpUrl(item.url)
       ? resolvePlayableMediaUrl(item.url)
       : null
   );
@@ -33,6 +39,34 @@ export const ScheduledMediaOverlay: React.FC<ScheduledMediaOverlayProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [mediaDuration, setMediaDuration] = useState<number>(0);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const hideControlsTimerRef = useRef<number | null>(null);
+
+  const pokeControls = useCallback(() => {
+    setControlsVisible(true);
+    if (hideControlsTimerRef.current) {
+      window.clearTimeout(hideControlsTimerRef.current);
+      hideControlsTimerRef.current = null;
+    }
+    hideControlsTimerRef.current = window.setTimeout(() => {
+      setControlsVisible(false);
+    }, 6000);
+  }, []);
+
+  // Auto-hide judul & tombol Tutup Video (Esc) setelah 6 detik tidak ada interaksi (sama seperti menu admin layar utama)
+  useEffect(() => {
+    if (item.mediaKind !== 'video') return;
+    pokeControls();
+    const onKeyActivity = () => pokeControls();
+    window.addEventListener('keydown', onKeyActivity);
+    return () => {
+      window.removeEventListener('keydown', onKeyActivity);
+      if (hideControlsTimerRef.current) {
+        window.clearTimeout(hideControlsTimerRef.current);
+        hideControlsTimerRef.current = null;
+      }
+    };
+  }, [item.id, item.mediaKind, pokeControls]);
 
   // Resolve local IndexedDB media blob, STB uploaded media path, or remote URL
   useEffect(() => {
@@ -41,7 +75,7 @@ export const ScheduledMediaOverlay: React.FC<ScheduledMediaOverlayProps> = ({
     setElapsedSeconds(0);
     setMediaDuration(0);
 
-    if (item.sourceType === 'youtube') {
+    if (item.sourceType === 'youtube' || isNativeStream) {
       setResolvedSrc(null);
       return;
     }
@@ -105,13 +139,14 @@ export const ScheduledMediaOverlay: React.FC<ScheduledMediaOverlayProps> = ({
     }
   }, [resolvedSrc, item.volume, muted]);
 
-  // Track elapsed time & enforce maxDurationSeconds (and YouTube timer)
+  // Track elapsed time & enforce maxDurationSeconds (and YouTube / live RTSP-HLS timer)
   useEffect(() => {
     const interval = window.setInterval(() => {
       setElapsedSeconds((prev) => {
         const next = prev + 1;
         const shouldStopByCap =
           item.sourceType === 'youtube' ||
+          isNativeStream ||
           !item.playUntilEnd ||
           (item.maxDurationSeconds > 0 && next >= item.maxDurationSeconds);
         if (shouldStopByCap && next >= Math.max(5, item.maxDurationSeconds)) {
@@ -121,7 +156,7 @@ export const ScheduledMediaOverlay: React.FC<ScheduledMediaOverlayProps> = ({
       });
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [item.id, item.sourceType, item.playUntilEnd, item.maxDurationSeconds, onFinish]);
+  }, [item.id, item.sourceType, isNativeStream, item.playUntilEnd, item.maxDurationSeconds, onFinish]);
 
   const handleManualResume = () => {
     const el = mediaRef.current;
@@ -237,15 +272,44 @@ export const ScheduledMediaOverlay: React.FC<ScheduledMediaOverlayProps> = ({
   const ytEmbedUrl =
     item.sourceType === 'youtube' ? extractYoutubeEmbedUrl(item.url, muted) : null;
 
+  const showTopChrome = controlsVisible || Boolean(errorMessage) || autoplayBlocked;
+
   return (
     <div
       role="dialog"
       aria-label={`Pemutaran video: ${item.title}`}
-      className="fixed inset-0 z-40 bg-black text-white flex flex-col"
+      onMouseMove={pokeControls}
+      onClick={pokeControls}
+      onTouchStart={pokeControls}
+      className={`fixed inset-0 z-40 text-white flex flex-col ${
+        useTransparentNativeLayer ? 'bg-transparent' : 'bg-black'
+      }`}
     >
-      {/* Top Floating Info & Controls */}
-      <div className="absolute top-4 left-4 right-4 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-        <div className="pointer-events-auto flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-black/70 backdrop-blur-md border border-white/15 max-w-[70%]">
+      {/* Zona sentuh/hover tipis di tepi atas agar tetap membangunkan kontrol saat iframe YouTube aktif */}
+      {!showTopChrome && (
+        <div
+          aria-hidden="true"
+          onMouseEnter={pokeControls}
+          onMouseMove={pokeControls}
+          onTouchStart={pokeControls}
+          onClick={pokeControls}
+          className="absolute top-0 inset-x-0 h-16 z-20"
+        />
+      )}
+
+      {/* Top Floating Info & Controls (Auto-Hide setelah 6 detik tanpa interaksi) */}
+      <div
+        className={`absolute top-4 left-4 right-4 z-30 flex flex-wrap items-center justify-between gap-2 transition-opacity duration-500 ${
+          showTopChrome
+            ? 'opacity-100 pointer-events-none'
+            : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        <div
+          className={`flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-black/70 backdrop-blur-md border border-white/15 max-w-[70%] ${
+            showTopChrome ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
           <Film className="w-4 h-4 text-amber-300 shrink-0" />
           <div className="min-w-0">
             <p className="text-xs sm:text-sm font-semibold text-white truncate">{item.title}</p>
@@ -255,11 +319,18 @@ export const ScheduledMediaOverlay: React.FC<ScheduledMediaOverlayProps> = ({
           </div>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-2">
+        <div
+          className={`flex items-center gap-2 ${
+            showTopChrome ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
           {item.sourceType !== 'youtube' && (
             <button
               type="button"
-              onClick={() => setMuted((m) => !m)}
+              onClick={() => {
+                pokeControls();
+                setMuted((m) => !m);
+              }}
               aria-label={muted ? 'Aktifkan suara video' : 'Bisukan suara video'}
               className="p-2.5 rounded-xl bg-black/70 hover:bg-black/85 backdrop-blur-md border border-white/15 text-white cursor-pointer"
             >
@@ -282,7 +353,11 @@ export const ScheduledMediaOverlay: React.FC<ScheduledMediaOverlayProps> = ({
       </div>
 
       {/* Main Video Surface */}
-      <div className="relative flex-1 w-full h-full flex items-center justify-center bg-black">
+      <div
+        className={`relative flex-1 w-full h-full flex items-center justify-center ${
+          useTransparentNativeLayer ? 'bg-transparent' : 'bg-black'
+        }`}
+      >
         {errorMessage ? (
           <div className="max-w-md text-center space-y-3 p-6 rounded-xl bg-stone-950/90 border border-rose-800/60">
             <p className="text-sm font-semibold text-rose-300">{errorMessage}</p>
@@ -306,6 +381,14 @@ export const ScheduledMediaOverlay: React.FC<ScheduledMediaOverlayProps> = ({
           ) : (
             <p className="text-sm text-rose-300">Tautan YouTube tidak valid.</p>
           )
+        ) : isNativeStream ? (
+          <NativeStreamViewport
+            url={item.url}
+            title={item.title}
+            muted={muted}
+            fullscreen
+            onEnded={onFinish}
+          />
         ) : resolvedSrc ? (
           <>
             <video

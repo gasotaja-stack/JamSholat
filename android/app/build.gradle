@@ -7,8 +7,8 @@ android {
         applicationId "com.sekolah.jamsholat"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 5
-        versionName "5.0"
+        versionCode 8
+        versionName "5.3"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -24,15 +24,15 @@ android {
         stb {
             dimension "appMode"
             applicationId "com.sekolah.jamsholat"
-            versionCode 5
-            versionName "5.0"
+            versionCode 8
+            versionName "5.3"
             buildConfigField "boolean", "IS_ADMIN_ONLY_APP", "false"
         }
         admin {
             dimension "appMode"
             applicationId "com.sekolah.jamsholat.admin"
-            versionCode 5
-            versionName "5.0-admin"
+            versionCode 8
+            versionName "5.3-admin"
             buildConfigField "boolean", "IS_ADMIN_ONLY_APP", "true"
         }
     }
@@ -52,6 +52,9 @@ repositories {
 
 dependencies {
     implementation libs.nanohttpd
+    implementation libs.androidx.media3.exoplayer
+    implementation libs.androidx.media3.exoplayer.rtsp
+    implementation libs.androidx.media3.exoplayer.hls
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation libs.androidx.appcompat
     implementation libs.androidx.coordinatorlayout

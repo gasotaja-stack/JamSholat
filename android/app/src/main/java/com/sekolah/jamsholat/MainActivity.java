@@ -1,6 +1,7 @@
 package com.sekolah.jamsholat;
 
 import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
@@ -19,11 +20,13 @@ public class MainActivity extends BridgeActivity {
     private static final String TAG = "MainActivity";
     private static final String PREFS_NAME = "JamSholatPrefs";
     private static final String KEY_USE_CUSTOM_WEB = "use_custom_web";
+    private static final String KEY_WEB_UPDATE_APK_VERSION = "web_update_apk_version";
     private static final long DOUBLE_BACK_EXIT_WINDOW_MS = 2500L;
 
     private LocalAdminServer adminServer;
     private BleAdminServer bleAdminServer;
     private LanDiscoveryServer lanDiscoveryServer;
+    private NativeStreamPlayer nativeStreamPlayer;
     private long lastBackPressedMs = 0L;
 
     @Override
@@ -46,6 +49,8 @@ public class MainActivity extends BridgeActivity {
                 settings.setMediaPlaybackRequiresUserGesture(false);
                 applyStbImmersiveFullscreen();
                 setupStbDoubleBackGuard();
+                nativeStreamPlayer = new NativeStreamPlayer(this, getBridge().getWebView(), Color.parseColor("#050E0B"));
+                nativeStreamPlayer.attach();
             }
         } else if (!BuildConfig.IS_ADMIN_ONLY_APP) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -79,19 +84,36 @@ public class MainActivity extends BridgeActivity {
             Log.e(TAG, "Gagal memulai BleAdminServer", e);
         }
 
-        // Cek apakah sudah pernah di-update manual via upload ZIP
+        // Cek apakah sudah pernah di-update manual via upload ZIP.
+        // Jika pengguna baru saja memasang APK versi lebih baru, reset web_update lama agar aset APK baru langsung aktif!
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         if (prefs.getBoolean(KEY_USE_CUSTOM_WEB, false)) {
-            loadCustomWebFolder();
+            int webUpdateApkVer = prefs.getInt(KEY_WEB_UPDATE_APK_VERSION, 0);
+            if (BuildConfig.VERSION_CODE > webUpdateApkVer) {
+                prefs.edit().putBoolean(KEY_USE_CUSTOM_WEB, false).apply();
+            } else {
+                loadCustomWebFolder();
+            }
         }
     }
 
     @Override
     public void onResume() {
         super.onResume();
+        if (nativeStreamPlayer != null) {
+            nativeStreamPlayer.onResume();
+        }
         if (!BuildConfig.IS_ADMIN_ONLY_APP) {
             applyStbImmersiveFullscreen();
         }
+    }
+
+    @Override
+    public void onPause() {
+        if (nativeStreamPlayer != null) {
+            nativeStreamPlayer.onPause();
+        }
+        super.onPause();
     }
 
     @Override
@@ -165,6 +187,9 @@ public class MainActivity extends BridgeActivity {
             File updateDir = new File(getFilesDir(), "web_update");
             File indexFile = new File(updateDir, "index.html");
             if (indexFile.isFile() && getBridge() != null) {
+                if (getBridge().getWebView() != null) {
+                    getBridge().getWebView().clearCache(true);
+                }
                 // Arahkan Capacitor agar memuat asset dari folder internal web_update
                 getBridge().setServerBasePath(updateDir.getAbsolutePath());
             } else {
@@ -219,6 +244,10 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        if (nativeStreamPlayer != null) {
+            nativeStreamPlayer.destroy();
+            nativeStreamPlayer = null;
+        }
         if (lanDiscoveryServer != null) {
             lanDiscoveryServer.stop();
             lanDiscoveryServer = null;

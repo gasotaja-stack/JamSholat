@@ -34,9 +34,16 @@ import {
   deleteStbUploadedMedia,
   extractYoutubeEmbedUrl,
   isSafeHttpUrl,
+  isSafeMediaStreamUrl,
   isStbUploadedMediaPath,
   uploadOrStoreMediaFile,
 } from '../utils/videoStore';
+import {
+  isHlsUrl,
+  isNativeStreamUrl,
+  isRtspUrl,
+  maskStreamCredentials,
+} from '../utils/nativeStreamPlayer';
 
 interface ScheduledMediaManagerProps {
   items: ScheduledMediaItem[];
@@ -103,11 +110,12 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
     title: string,
     sourceType: ScheduledMediaItem['sourceType'],
     url: string,
-    fileName?: string
+    fileName?: string,
+    kindOverride?: ScheduledMediaKind
   ): ScheduledMediaItem => ({
     id,
     title,
-    mediaKind,
+    mediaKind: kindOverride || mediaKind,
     sourceType,
     url,
     fileName,
@@ -187,45 +195,63 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
     if (!trimmed) {
       setErrorText(
         mediaKind === 'video'
-          ? 'Masukkan tautan video (.mp4 / .webm) atau link YouTube.'
-          : 'Masukkan tautan audio langsung (.mp3 / .wav / .ogg).'
+          ? 'Masukkan tautan video (.mp4 / .webm), link YouTube, RTSP (rtsp://...), atau HLS (.m3u8).'
+          : 'Masukkan tautan audio (.mp3 / .wav / .ogg) atau tempel langsung tautan video/RTSP.'
       );
       return;
     }
 
-    if (!isSafeHttpUrl(trimmed)) {
-      setErrorText('Tautan harus dimulai dengan https:// atau http://.');
-      return;
-    }
-
+    const isRtsp = isRtspUrl(trimmed);
+    const isHls = isHlsUrl(trimmed);
     const isYoutube = Boolean(extractYoutubeEmbedUrl(trimmed));
-    if (mediaKind === 'audio' && isYoutube) {
-      setErrorText(
-        'Link YouTube hanya didukung pada mode Video. Ubah jenis media ke Video di atas untuk memakai YouTube.'
-      );
+    const isNativeStream = isNativeStreamUrl(trimmed);
+
+    // Jika user menempel link RTSP / HLS / YouTube saat masih di tab Suara, otomatis pindah ke mode Video!
+    const effectiveKind: ScheduledMediaKind =
+      isRtsp || isHls || isYoutube ? 'video' : mediaKind;
+    if (effectiveKind !== mediaKind) {
+      setMediaKind(effectiveKind);
+    }
+
+    if (effectiveKind === 'audio') {
+      if (!isSafeHttpUrl(trimmed)) {
+        setErrorText('Tautan suara harus dimulai dengan https:// atau http://.');
+        return;
+      }
+    } else if (!isSafeMediaStreamUrl(trimmed)) {
+      setErrorText('Tautan video harus dimulai dengan https://, http://, atau rtsp://.');
       return;
     }
 
     const id = `sched-${Date.now()}`;
     const defaultTitle =
-      mediaKind === 'video'
+      effectiveKind === 'video'
         ? isYoutube
           ? 'Video YouTube Terjadwal'
-          : 'Video Terjadwal'
+          : isRtsp
+            ? 'Live Stream RTSP Terjadwal'
+            : isHls
+              ? 'Live Stream HLS Terjadwal'
+              : 'Video Terjadwal'
         : 'Suara / Murottal Terjadwal';
 
     const nextItem = buildBaseNewItem(
       id,
       titleInput.trim() || defaultTitle,
       isYoutube ? 'youtube' : 'url',
-      trimmed
+      trimmed,
+      undefined,
+      effectiveKind
     );
+    if (isNativeStream) {
+      nextItem.playUntilEnd = false;
+    }
 
     onChange([...items, nextItem]);
     setTitleInput('');
     setUrlInput('');
     onNotice?.(
-      `Jadwal ${mediaKind === 'video' ? 'video' : 'suara'} "${nextItem.title}" ditambahkan. Klik Simpan untuk mengaktifkan.`
+      `Jadwal ${effectiveKind === 'video' ? 'video' : 'suara'} "${nextItem.title}" ditambahkan. Klik Simpan untuk mengaktifkan.`
     );
   };
 
@@ -340,22 +366,29 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
     if (!trimmed) {
       setEditErrorText(
         editMediaKind === 'video'
-          ? 'Masukkan tautan video (.mp4 / .webm) atau link YouTube.'
-          : 'Masukkan tautan suara langsung (.mp3 / .wav / .ogg).'
+          ? 'Masukkan tautan video (.mp4 / .webm), YouTube, RTSP (rtsp://...), atau HLS (.m3u8).'
+          : 'Masukkan tautan suara (.mp3 / .wav / .ogg) atau tautan video/RTSP.'
       );
       return;
     }
 
-    if (!isSafeHttpUrl(trimmed)) {
-      setEditErrorText('Tautan harus dimulai dengan https:// atau http://.');
-      return;
-    }
-
+    const isRtsp = isRtspUrl(trimmed);
+    const isHls = isHlsUrl(trimmed);
     const isYoutube = Boolean(extractYoutubeEmbedUrl(trimmed));
-    if (editMediaKind === 'audio' && isYoutube) {
-      setEditErrorText(
-        'Link YouTube hanya didukung untuk jenis media Video. Ubah jenis media ke Video terlebih dahulu.'
-      );
+    const isNativeStream = isNativeStreamUrl(trimmed);
+    const effectiveEditKind: ScheduledMediaKind =
+      isRtsp || isHls || isYoutube ? 'video' : editMediaKind;
+    if (effectiveEditKind !== editMediaKind) {
+      setEditMediaKind(effectiveEditKind);
+    }
+
+    if (effectiveEditKind === 'audio') {
+      if (!isSafeHttpUrl(trimmed)) {
+        setEditErrorText('Tautan suara harus dimulai dengan https:// atau http://.');
+        return;
+      }
+    } else if (!isSafeMediaStreamUrl(trimmed)) {
+      setEditErrorText('Tautan video harus dimulai dengan https://, http://, atau rtsp://.');
       return;
     }
 
@@ -364,11 +397,11 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
     }
 
     patchItem(item.id, {
-      mediaKind: editMediaKind,
+      mediaKind: effectiveEditKind,
       sourceType: isYoutube ? 'youtube' : 'url',
       url: trimmed,
       fileName: undefined,
-      playUntilEnd: isYoutube ? false : item.playUntilEnd,
+      playUntilEnd: isYoutube || isNativeStream ? false : item.playUntilEnd,
     });
     setEditingSourceId(null);
     setEditUrlInput('');
@@ -645,13 +678,23 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
             <div className="relative flex-1">
               <Link2 className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="url"
+                type="text"
                 value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setUrlInput(val);
+                  if (
+                    mediaKind === 'audio' &&
+                    (isRtspUrl(val) || isHlsUrl(val) || Boolean(extractYoutubeEmbedUrl(val)))
+                  ) {
+                    setMediaKind('video');
+                    setErrorText('');
+                  }
+                }}
                 placeholder={
                   mediaKind === 'video'
-                    ? 'Atau tempel tautan https://... (.mp4 / .webm / YouTube)'
-                    : 'Atau tempel tautan suara https://... (.mp3 / .wav / .ogg)'
+                    ? 'Tempel tautan .mp4 / YouTube / rtsp://... / .m3u8'
+                    : 'Tempel tautan .mp3 / .wav atau link rtsp:// / YouTube (otomatis Video)'
                 }
                 className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#0B1714] border border-emerald-900/60 text-xs text-white focus:outline-none focus:border-amber-400"
               />
@@ -751,7 +794,11 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
                               ? 'File Lokal'
                               : item.sourceType === 'youtube'
                                 ? 'YouTube'
-                                : 'Link URL'}
+                                : isRtspUrl(item.url)
+                                  ? 'RTSP Stream'
+                                  : isHlsUrl(item.url)
+                                    ? 'HLS Stream'
+                                    : 'Link URL'}
                           </span>
                         </div>
                       </div>
@@ -808,7 +855,7 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
                         ? item.fileName || `File tersimpan (${item.url})`
                         : isStbUploadedMediaPath(item.url)
                           ? `${item.fileName || item.url.replace('/api/media/', '')} (Tersimpan di STB)`
-                          : item.url}
+                          : maskStreamCredentials(item.url)}
                     </span>
                   </div>
 
@@ -903,12 +950,12 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
                         <div className="relative flex-1">
                           <Link2 className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                           <input
-                            type="url"
+                            type="text"
                             value={editUrlInput}
                             onChange={(e) => setEditUrlInput(e.target.value)}
                             placeholder={
                               editMediaKind === 'video'
-                                ? 'Atau ganti dengan tautan https://... (.mp4 / .webm / YouTube)'
+                                ? 'Ganti tautan .mp4 / YouTube / rtsp://... / .m3u8'
                                 : 'Atau ganti dengan tautan suara https://... (.mp3 / .wav / .ogg)'
                             }
                             className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#07110E] border border-emerald-900/70 text-xs text-white focus:outline-none focus:border-amber-400"

@@ -261,7 +261,10 @@ public class LocalAdminServer extends NanoHTTPD {
                 deleteRecursive(stagingDir);
 
                 SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-                prefs.edit().putBoolean(KEY_USE_CUSTOM_WEB, true).apply();
+                prefs.edit()
+                        .putBoolean(KEY_USE_CUSTOM_WEB, true)
+                        .putInt("web_update_apk_version", BuildConfig.VERSION_CODE)
+                        .apply();
 
                 if (context instanceof MainActivity) {
                     ((MainActivity) context).loadCustomWebFolder();

@@ -18,10 +18,16 @@ import {
   deleteLocalVideo,
   deleteStbUploadedMedia,
   extractYoutubeEmbedUrl,
-  isSafeHttpUrl,
+  isSafeMediaStreamUrl,
   isStbUploadedMediaPath,
   uploadOrStoreMediaFile,
 } from '../utils/videoStore';
+import {
+  isHlsUrl,
+  isNativeStreamUrl,
+  isRtspUrl,
+  maskStreamCredentials,
+} from '../utils/nativeStreamPlayer';
 
 interface VideoSlideManagerProps {
   videoSlides: VideoSlideItem[];
@@ -102,26 +108,33 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
     setErrorText('');
 
     if (!trimmed) {
-      setErrorText('Masukkan tautan video MP4/WebM atau link YouTube terlebih dahulu.');
+      setErrorText('Masukkan tautan video MP4/WebM, YouTube, RTSP (rtsp://...), atau HLS (.m3u8).');
       return;
     }
 
-    if (!isSafeHttpUrl(trimmed)) {
-      setErrorText('Tautan harus dimulai dengan https:// atau http://.');
+    if (!isSafeMediaStreamUrl(trimmed)) {
+      setErrorText('Tautan harus dimulai dengan https://, http://, atau rtsp://.');
       return;
     }
 
     const isYoutube = Boolean(extractYoutubeEmbedUrl(trimmed));
+    const isNativeStream = isNativeStreamUrl(trimmed);
     const nextItem: VideoSlideItem = {
       id: `vid-${Date.now()}`,
       title:
         titleInput.trim() ||
-        (isYoutube ? 'Video YouTube Masjid' : 'Slide Video Masjid'),
+        (isYoutube
+          ? 'Video YouTube Masjid'
+          : isRtspUrl(trimmed)
+            ? 'Live Stream RTSP'
+            : isHlsUrl(trimmed)
+              ? 'Live Stream HLS'
+              : 'Slide Video Masjid'),
       sourceType: isYoutube ? 'youtube' : 'url',
       url: trimmed,
       muted: true,
-      playUntilEnd: !isYoutube,
-      durationSeconds: isYoutube ? 45 : 30,
+      playUntilEnd: !isYoutube && !isNativeStream,
+      durationSeconds: isYoutube || isNativeStream ? 45 : 30,
       enabled: true,
     };
 
@@ -219,21 +232,22 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
     const trimmed = editUrlInput.trim();
     setEditError('');
     if (!trimmed) {
-      setEditError('Masukkan tautan video (.mp4 / .webm) atau link YouTube.');
+      setEditError('Masukkan tautan video (.mp4 / .webm), YouTube, RTSP (rtsp://...), atau HLS (.m3u8).');
       return;
     }
-    if (!isSafeHttpUrl(trimmed)) {
-      setEditError('Tautan harus dimulai dengan https:// atau http://.');
+    if (!isSafeMediaStreamUrl(trimmed)) {
+      setEditError('Tautan harus dimulai dengan https://, http://, atau rtsp://.');
       return;
     }
     const isYoutube = Boolean(extractYoutubeEmbedUrl(trimmed));
+    const isNativeStream = isNativeStreamUrl(trimmed);
     if (item.sourceType === 'local' && item.url) {
       await deleteLocalVideo(item.url);
     }
     patchItem(item.id, {
       sourceType: isYoutube ? 'youtube' : 'url',
       url: trimmed,
-      playUntilEnd: isYoutube ? false : item.playUntilEnd,
+      playUntilEnd: isYoutube || isNativeStream ? false : item.playUntilEnd,
     });
     setEditingId(null);
     setEditUrlInput('');
@@ -277,11 +291,11 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
         </div>
       </div>
 
-      {/* Add Remote Video or YouTube URL */}
+      {/* Add Remote Video, YouTube, RTSP, or HLS URL */}
       <div className="p-3.5 rounded-lg bg-[#07110E] border border-emerald-900/60 space-y-2.5">
         <p className="text-[11px] font-medium text-stone-300 flex items-center gap-1.5">
           <Link2 className="w-3.5 h-3.5 text-emerald-300" />
-          Atau Tambah Link Video Langsung (.mp4 / .webm) atau Video YouTube
+          Atau Tambah Link Video (.mp4 / .webm), YouTube, RTSP (rtsp://...), atau HLS (.m3u8)
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
           <input
@@ -292,10 +306,10 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
             className="sm:col-span-4 px-3 py-2 rounded-lg bg-[#0B1714] border border-emerald-900/60 text-xs text-white focus:outline-none focus:border-amber-400"
           />
           <input
-            type="url"
+            type="text"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="https://... (link .mp4 / .webm / YouTube)"
+            placeholder="https://... atau rtsp://user:pass@ip:554/stream"
             className="sm:col-span-6 px-3 py-2 rounded-lg bg-[#0B1714] border border-emerald-900/60 text-xs text-white focus:outline-none focus:border-amber-400"
           />
           <button
@@ -366,7 +380,11 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
                       ? 'File Lokal'
                       : item.sourceType === 'youtube'
                         ? 'YouTube'
-                        : 'Link Video'}
+                        : isRtspUrl(item.url)
+                          ? 'RTSP Stream'
+                          : isHlsUrl(item.url)
+                            ? 'HLS Stream'
+                            : 'Link Video'}
                   </span>
                   <button
                     type="button"
@@ -458,10 +476,10 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
 
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input
-                      type="url"
+                      type="text"
                       value={editUrlInput}
                       onChange={(e) => setEditUrlInput(e.target.value)}
-                      placeholder="Atau ganti tautan https://... (.mp4 / .webm / YouTube)"
+                      placeholder="Atau ganti tautan .mp4 / YouTube / rtsp://... / .m3u8"
                       className="flex-1 px-3 py-1.5 rounded-lg bg-[#07110E] border border-emerald-900/70 text-xs text-white focus:outline-none focus:border-amber-400"
                     />
                     <button
@@ -479,7 +497,7 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pl-6 text-xs text-stone-400">
-                {item.sourceType !== 'youtube' ? (
+                {item.sourceType !== 'youtube' && !isNativeStreamUrl(item.url) ? (
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex items-center gap-1 p-0.5 rounded-md bg-[#0B1714] border border-emerald-900/60">
                       <button
@@ -507,7 +525,9 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <span className="truncate max-w-xs text-[11px] text-stone-500">{item.url}</span>
+                  <span className="truncate max-w-xs text-[11px] text-stone-500">
+                    {maskStreamCredentials(item.url)}
+                  </span>
                 )}
 
                 <label

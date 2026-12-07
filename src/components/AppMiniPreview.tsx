@@ -15,12 +15,14 @@ import {
   getCustomColorStyles,
   getGlassSurfaceStyles,
   getLayoutLabel,
+  getQuoteSlideStyles,
   getTypographyStyleVars,
   isDaytimeForAutoMode,
   resolveArabicFontFamily,
   resolveClockFontFamily,
   resolveTheme,
 } from '../utils/themes';
+import { isHlsUrl, isRtspUrl, maskStreamCredentials } from '../utils/nativeStreamPlayer';
 
 interface AppMiniPreviewProps {
   draftConfig: JwsConfig;
@@ -232,6 +234,10 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
     () => ({ fontFamily: resolveArabicFontFamily(previewConfig.arabicFont) }),
     [previewConfig.arabicFont]
   );
+  const quoteStyles = useMemo(
+    () => getQuoteSlideStyles(theme, previewConfig.customColors),
+    [theme, previewConfig.customColors]
+  );
   const headerBarStyle = customStyle.enabled ? customStyle.header : glassStyles.header;
   const surfacePanelStyle = customStyle.enabled ? customStyle.surface : glassStyles.surface;
   const marqueeBarStyle = customStyle.enabled ? customStyle.marquee : glassStyles.marquee;
@@ -327,30 +333,52 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
             <span className="inline-block px-2.5 py-1 rounded bg-rose-600 text-xs font-bold uppercase tracking-wider text-white">
               Siaran Langsung Penuh Aktif
             </span>
-            <p className="text-lg font-semibold text-white">YouTube Live Stream</p>
-            <p className="text-xs text-stone-300 truncate">{previewConfig.youtubeLiveUrl}</p>
+            <p className="text-lg font-semibold text-white">
+              {isRtspUrl(previewConfig.youtubeLiveUrl)
+                ? 'RTSP Live Stream (Native STB)'
+                : isHlsUrl(previewConfig.youtubeLiveUrl)
+                  ? 'HLS (.m3u8) Live Stream'
+                  : 'YouTube Live Stream'}
+            </p>
+            <p className="text-xs text-stone-300 truncate">
+              {maskStreamCredentials(previewConfig.youtubeLiveUrl)}
+            </p>
           </div>
         ) : (
-          <>
+          <div className="max-w-3xl w-full space-y-4">
             {sampleQuote?.arabic && (
               <p
                 dir="rtl"
-                style={{ ...arabicFontStyle, ...(customStyle.enabled ? customStyle.accentText : undefined) }}
-                className="font-arabic text-4xl leading-[1.8] text-amber-200"
+                style={{ ...arabicFontStyle, ...quoteStyles.arabic }}
+                className={`font-arabic text-4xl leading-[1.8] ${
+                  quoteStyles.useDarkText ? 'text-emerald-900' : 'text-amber-200'
+                }`}
               >
                 {sampleQuote.arabic}
               </p>
             )}
-            <p className="text-xl font-medium text-stone-100 leading-relaxed max-w-2xl">
+            <p
+              style={quoteStyles.translation}
+              className={`text-xl font-medium leading-relaxed max-w-2xl mx-auto ${
+                quoteStyles.useDarkText ? 'text-stone-900' : 'text-stone-100'
+              }`}
+            >
               “
               {sampleQuote?.translation ||
                 'Luruskan dan rapatkan shaf untuk kesempurnaan sholat berjamaah.'}
               ”
             </p>
             {sampleQuote?.source && (
-              <p className="text-sm font-medium text-amber-300/90">{sampleQuote.source}</p>
+              <p
+                style={quoteStyles.source}
+                className={`text-sm font-semibold ${
+                  quoteStyles.useDarkText ? 'text-amber-800' : 'text-amber-300'
+                }`}
+              >
+                {sampleQuote.source}
+              </p>
             )}
-          </>
+          </div>
         )}
       </div>
     </div>

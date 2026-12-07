@@ -25,15 +25,21 @@ import {
   getEffectiveSlideDurationSeconds,
   getSlideMotionSpec,
 } from '../utils/slideBuilder';
+import { ThemeTokens, getQuoteSlideStyles } from '../utils/themes';
+import { isNativeStreamUrl, nativeStreamPlayer } from '../utils/nativeStreamPlayer';
+import { NativeStreamViewport } from './NativeStreamViewport';
 
 interface JumbotronShowcaseProps {
   config: JwsConfig;
   holidays: IslamicHolidayCountdown[];
   prayers: PrayerTimeEntry[];
   dayOfWeek: number; // 0 = Ahad ... 5 = Jumat ... 6 = Sabtu
+  theme?: ThemeTokens;
   isGlassTheme?: boolean;
   glassBackdropEl?: HTMLDivElement | null;
+  suspendNativeStream?: boolean;
   onActiveBgChange?: (bgUrl: string) => void;
+  onNativeStreamActiveChange?: (active: boolean) => void;
   onToggleYoutubeLiveMute?: () => void;
 }
 
@@ -68,6 +74,8 @@ interface VideoSlidePlayerProps {
   video: VideoSlideItem;
   paused: boolean;
   mutedOverride: boolean;
+  fullscreenNative?: boolean;
+  suspendedNative?: boolean;
   hideTitleOverlay?: boolean;
   onEnded: () => void;
   onErrorFallback: () => void;
@@ -77,13 +85,17 @@ const VideoSlidePlayer: React.FC<VideoSlidePlayerProps> = ({
   video,
   paused,
   mutedOverride,
+  fullscreenNative = false,
+  suspendedNative = false,
   hideTitleOverlay = false,
   onEnded,
   onErrorFallback,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const isNativeStream = video.sourceType === 'url' && isNativeStreamUrl(video.url);
+  const useTransparentNativeLayer = isNativeStream && nativeStreamPlayer.isAvailable();
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(
-    video.sourceType === 'url' && isSafeHttpUrl(video.url)
+    video.sourceType === 'url' && !isNativeStream && isSafeHttpUrl(video.url)
       ? resolvePlayableMediaUrl(video.url)
       : null
   );
@@ -92,6 +104,10 @@ const VideoSlidePlayer: React.FC<VideoSlidePlayerProps> = ({
   // Resolve local IndexedDB video blob or STB uploaded media path / remote URL
   useEffect(() => {
     setLoadError(false);
+    if (isNativeStream) {
+      setResolvedSrc(null);
+      return;
+    }
     if (video.sourceType === 'url') {
       if (isSafeHttpUrl(video.url)) {
         setResolvedSrc(resolvePlayableMediaUrl(video.url));
@@ -147,6 +163,32 @@ const VideoSlidePlayer: React.FC<VideoSlidePlayerProps> = ({
       el.play().catch(() => {});
     }
   }, [paused, resolvedSrc]);
+
+  if (isNativeStream) {
+    return (
+      <div
+        className={`relative w-full h-full ${
+          useTransparentNativeLayer ? 'bg-transparent' : 'bg-black'
+        }`}
+      >
+        <NativeStreamViewport
+          url={video.url}
+          title={video.title || 'Slide Live Stream'}
+          muted={mutedOverride}
+          fullscreen={fullscreenNative}
+          suspended={suspendedNative || paused}
+          onEnded={video.playUntilEnd ? onEnded : undefined}
+        />
+        {!hideTitleOverlay && video.title && (
+          <div className="pointer-events-none absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent px-6 sm:px-10 py-5">
+            <p className="text-lg sm:text-2xl font-semibold text-white drop-shadow">
+              {video.title}
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   if (video.sourceType === 'youtube') {
     const embedUrl = extractYoutubeEmbedUrl(video.url, mutedOverride);
@@ -229,9 +271,12 @@ export const JumbotronShowcase: React.FC<JumbotronShowcaseProps> = ({
   holidays,
   prayers,
   dayOfWeek,
+  theme,
   isGlassTheme = false,
   glassBackdropEl = null,
+  suspendNativeStream = false,
   onActiveBgChange,
+  onNativeStreamActiveChange,
   onToggleYoutubeLiveMute,
 }) => {
   const [slideIndex, setSlideIndex] = useState(0);
@@ -240,6 +285,11 @@ export const JumbotronShowcase: React.FC<JumbotronShowcaseProps> = ({
   const [videoMutedMap, setVideoMutedMap] = useState<Record<string, boolean>>({});
   const [videoErrorKey, setVideoErrorKey] = useState<string | null>(null);
   const prefersReducedMotion = useReducedMotion();
+
+  const quoteStyles = useMemo(
+    () => getQuoteSlideStyles(theme, config.customColors),
+    [theme, config.customColors]
+  );
 
   const activeDayKey = String(dayOfWeek) as DayOfWeekKey;
   const activeDayName = DAY_NAMES_ID[activeDayKey] || 'Hari Ini';
@@ -281,6 +331,31 @@ export const JumbotronShowcase: React.FC<JumbotronShowcaseProps> = ({
     return extractYoutubeEmbedUrl(config.youtubeLiveUrl, Boolean(config.youtubeLiveMuted));
   }, [config.youtubeLiveEnabled, config.youtubeLiveMuted, config.youtubeLiveUrl]);
 
+  const nativeLiveStreamUrl = useMemo(() => {
+    if (!config.youtubeLiveEnabled) return null;
+    const trimmed = (config.youtubeLiveUrl || '').trim();
+    return isNativeStreamUrl(trimmed) ? trimmed : null;
+  }, [config.youtubeLiveEnabled, config.youtubeLiveUrl]);
+
+  const isNativeLiveActive = Boolean(nativeLiveStreamUrl) && !suspendNativeStream;
+  const isNativeVideoSlideActive =
+    !youtubeLiveEmbed &&
+    !nativeLiveStreamUrl &&
+    currentSlide.kind === 'video' &&
+    currentSlide.video.sourceType === 'url' &&
+    isNativeStreamUrl(currentSlide.video.url) &&
+    !suspendNativeStream &&
+    !paused;
+
+  useEffect(() => {
+    const active =
+      (isNativeLiveActive || isNativeVideoSlideActive) && nativeStreamPlayer.isAvailable();
+    onNativeStreamActiveChange?.(active);
+    return () => {
+      onNativeStreamActiveChange?.(false);
+    };
+  }, [isNativeLiveActive, isNativeVideoSlideActive, onNativeStreamActiveChange]);
+
   const goPrev = useCallback(
     () => setSlideIndex((prev) => (prev - 1 + slides.length) % slides.length),
     [slides.length]
@@ -303,12 +378,13 @@ export const JumbotronShowcase: React.FC<JumbotronShowcaseProps> = ({
 
   // Automatic slide advancement (waits for <video onEnded> when playUntilEnd is active)
   useEffect(() => {
-    if (paused || youtubeLiveEmbed || slides.length <= 1) return;
+    if (paused || youtubeLiveEmbed || nativeLiveStreamUrl || slides.length <= 1) return;
 
     if (currentSlide.kind === 'video') {
       const vid = currentSlide.video;
       const shouldWaitForEnd =
         vid.sourceType !== 'youtube' &&
+        !isNativeStreamUrl(vid.url) &&
         vid.playUntilEnd &&
         videoErrorKey !== currentSlide.id;
 
@@ -323,6 +399,7 @@ export const JumbotronShowcase: React.FC<JumbotronShowcaseProps> = ({
   }, [
     paused,
     youtubeLiveEmbed,
+    nativeLiveStreamUrl,
     slides.length,
     currentSlide,
     videoErrorKey,
@@ -336,13 +413,31 @@ export const JumbotronShowcase: React.FC<JumbotronShowcaseProps> = ({
     setVideoErrorKey(currentSlide.id);
   }, [currentSlide.id]);
 
-  if (youtubeLiveEmbed) {
+  if (youtubeLiveEmbed || nativeLiveStreamUrl) {
     const isLiveMuted = Boolean(config.youtubeLiveMuted);
-    const liveIframe = (
+    const portalLiveToBackdrop = isGlassTheme && Boolean(glassBackdropEl);
+    const useNativeTransparentLive =
+      Boolean(nativeLiveStreamUrl) && nativeStreamPlayer.isAvailable();
+
+    const livePlayerNode = nativeLiveStreamUrl ? (
+      <div
+        className={`relative w-full h-full ${
+          useNativeTransparentLive ? 'bg-transparent' : 'bg-black'
+        }`}
+      >
+        <NativeStreamViewport
+          url={nativeLiveStreamUrl}
+          title="Siaran Langsung Masjid"
+          muted={isLiveMuted}
+          fullscreen={portalLiveToBackdrop}
+          suspended={suspendNativeStream}
+        />
+      </div>
+    ) : (
       <div className="relative w-full h-full bg-black">
         <iframe
-          key={youtubeLiveEmbed}
-          src={youtubeLiveEmbed}
+          key={youtubeLiveEmbed!}
+          src={youtubeLiveEmbed!}
           title="Siaran Langsung Masjid"
           className="w-full h-full border-0"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
@@ -351,17 +446,17 @@ export const JumbotronShowcase: React.FC<JumbotronShowcaseProps> = ({
       </div>
     );
 
-    const portalLiveToBackdrop = isGlassTheme && Boolean(glassBackdropEl);
-
     return (
       <div
         className={`group relative w-full h-full overflow-hidden ${
-          portalLiveToBackdrop ? 'bg-transparent pointer-events-none' : 'bg-black'
-        }`}
+          portalLiveToBackdrop || useNativeTransparentLive
+            ? 'bg-transparent'
+            : 'bg-black'
+        } ${portalLiveToBackdrop ? 'pointer-events-none' : ''}`}
       >
         {portalLiveToBackdrop && glassBackdropEl
-          ? createPortal(liveIframe, glassBackdropEl)
-          : liveIframe}
+          ? createPortal(livePlayerNode, glassBackdropEl)
+          : livePlayerNode}
         {config.showWeatherWidget && (
           <div className="pointer-events-auto absolute top-3 left-4 z-20">
             <WeatherWidget
@@ -418,11 +513,13 @@ export const JumbotronShowcase: React.FC<JumbotronShowcaseProps> = ({
     ? (videoMutedMap[currentSlide.video.id] ?? currentSlide.video.muted)
     : true;
   const portalVideoToBackdrop = isGlassTheme && isVideoSlide && Boolean(glassBackdropEl);
+  const useTransparentVideoContainer =
+    isGlassTheme || (isNativeVideoSlideActive && nativeStreamPlayer.isAvailable());
 
   return (
     <div
       className={`group relative w-full h-full overflow-hidden ${
-        isGlassTheme ? 'bg-transparent' : 'bg-[#06120F]'
+        useTransparentVideoContainer ? 'bg-transparent' : 'bg-[#06120F]'
       } ${portalVideoToBackdrop ? 'pointer-events-none' : ''}`}
     >
       {/* Full-screen Video Slide Portal into App Glass Backdrop (so header, prayer strip, and footer frost over the live playing video!) */}
@@ -434,6 +531,8 @@ export const JumbotronShowcase: React.FC<JumbotronShowcaseProps> = ({
             video={currentSlide.video}
             paused={paused}
             mutedOverride={currentVideoMuted}
+            fullscreenNative
+            suspendedNative={suspendNativeStream}
             hideTitleOverlay
             onEnded={goNext}
             onErrorFallback={handleVideoErrorFallback}
@@ -550,6 +649,8 @@ export const JumbotronShowcase: React.FC<JumbotronShowcaseProps> = ({
                   video={currentSlide.video}
                   paused={paused}
                   mutedOverride={currentVideoMuted}
+                  fullscreenNative={false}
+                  suspendedNative={suspendNativeStream}
                   onEnded={goNext}
                   onErrorFallback={handleVideoErrorFallback}
                 />
@@ -560,19 +661,29 @@ export const JumbotronShowcase: React.FC<JumbotronShowcaseProps> = ({
                 {currentSlide.quote.arabic && (
                   <p
                     dir="rtl"
-                    className="font-arabic text-2xl sm:text-3xl lg:text-5xl leading-[1.8] text-amber-200 drop-shadow-sm break-words"
+                    style={quoteStyles.arabic}
+                    className={`font-arabic text-2xl sm:text-3xl lg:text-5xl leading-[1.8] break-words ${
+                      quoteStyles.useDarkText ? 'text-emerald-900' : 'text-amber-200'
+                    }`}
                   >
                     {currentSlide.quote.arabic}
                   </p>
                 )}
                 <p
-                  className="text-lg sm:text-xl lg:text-2xl font-medium text-stone-100 leading-relaxed max-w-3xl mx-auto"
-                  style={{ textWrap: 'balance' }}
+                  className={`text-lg sm:text-xl lg:text-2xl font-medium leading-relaxed max-w-3xl mx-auto ${
+                    quoteStyles.useDarkText ? 'text-stone-900' : 'text-stone-100'
+                  }`}
+                  style={{ ...quoteStyles.translation, textWrap: 'balance' }}
                 >
                   “{currentSlide.quote.translation}”
                 </p>
                 {currentSlide.quote.source && (
-                  <p className="text-sm sm:text-base font-medium text-amber-300/90 tracking-wide">
+                  <p
+                    style={quoteStyles.source}
+                    className={`text-sm sm:text-base font-semibold tracking-wide ${
+                      quoteStyles.useDarkText ? 'text-amber-800' : 'text-amber-300'
+                    }`}
+                  >
                     {currentSlide.quote.source}
                   </p>
                 )}

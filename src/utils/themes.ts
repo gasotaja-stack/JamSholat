@@ -1140,3 +1140,114 @@ export function getCustomColorStyles(
     phaseAccent: { color: customColors.phaseAccentColor },
   };
 }
+
+function getHexLuminance(hex: string): number {
+  const clean = (hex || '').replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return 0.1;
+  const r = parseInt(full.slice(0, 2), 16) / 255;
+  const g = parseInt(full.slice(2, 4), 16) / 255;
+  const b = parseInt(full.slice(4, 6), 16) / 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export interface QuoteSlideVisualStyles {
+  arabic: CSSProperties;
+  translation: CSSProperties;
+  source: CSSProperties;
+  useDarkText: boolean;
+}
+
+const THEME_QUOTE_SHADOW_HEX: Record<
+  ThemeId,
+  { shadowHex: string; arabicColor?: string; sourceColor?: string }
+> = {
+  emerald: { shadowHex: '#03130E' },
+  midnight: { shadowHex: '#040A18' },
+  kaabah: { shadowHex: '#080603' },
+  aqsa: { shadowHex: '#041018' },
+  andalusia: { shadowHex: '#18050B' },
+  forest: { shadowHex: '#04120B' },
+  alabaster: { shadowHex: '#FAF7F0', arabicColor: '#065F46', sourceColor: '#B45309' },
+  madinah: { shadowHex: '#F5FBF7', arabicColor: '#065F46', sourceColor: '#92400E' },
+  'glass-dark': { shadowHex: '#03100D' },
+  'glass-light': { shadowHex: '#FFFFFF', arabicColor: '#065F46', sourceColor: '#B45309' },
+  'glass-clear': { shadowHex: '#000000' },
+  transparent: { shadowHex: '#000000' },
+};
+
+function buildPerLetterShadow(shadowHex: string, isLightHalo: boolean): string {
+  if (isLightHalo) {
+    return [
+      `0 1px 2px ${hexToRgba(shadowHex, 0.98)}`,
+      `0 0 4px ${hexToRgba(shadowHex, 0.95)}`,
+      `0 2px 6px ${hexToRgba(shadowHex, 0.88)}`,
+      `0 0 12px ${hexToRgba(shadowHex, 0.72)}`,
+    ].join(', ');
+  }
+  return [
+    `0 1px 2px rgba(0, 0, 0, 0.96)`,
+    `0 0 4px ${hexToRgba(shadowHex, 0.92)}`,
+    `0 2px 5px ${hexToRgba(shadowHex, 0.88)}`,
+    `0 3px 12px rgba(0, 0, 0, 0.76)`,
+  ].join(', ');
+}
+
+/**
+ * Menghasilkan efek shadow per huruf (text-shadow rapat mengikuti kontur huruf & harakat,
+ * tanpa kotak/box di belakang teks) yang warnanya menyesuaikan tema aktif atau warna kustom,
+ * sehingga tulisan Hadits & Ayat tetap tajam terbaca meski latar gambar terang.
+ */
+export function getQuoteSlideStyles(
+  theme?: ThemeTokens,
+  customColors?: CustomThemeColors
+): QuoteSlideVisualStyles {
+  if (customColors?.enabled) {
+    const textIsDark = getHexLuminance(customColors.textColor) < 0.45;
+    const bgIsDark = getHexLuminance(customColors.bgColor) < 0.45;
+    const shadowHex = textIsDark
+      ? bgIsDark
+        ? '#FFFFFF'
+        : customColors.bgColor
+      : bgIsDark
+        ? customColors.bgColor
+        : '#000000';
+    const textShadow = buildPerLetterShadow(shadowHex, textIsDark);
+
+    return {
+      useDarkText: textIsDark,
+      arabic: {
+        color: customColors.accentColor,
+        textShadow,
+      },
+      translation: {
+        color: customColors.textColor,
+        textShadow,
+      },
+      source: {
+        color: customColors.accentColor,
+        textShadow,
+      },
+    };
+  }
+
+  const palette = (theme && THEME_QUOTE_SHADOW_HEX[theme.id]) || THEME_QUOTE_SHADOW_HEX.emerald;
+  const isLightTheme = Boolean(theme?.isLight);
+  const textShadow = buildPerLetterShadow(palette.shadowHex, isLightTheme);
+
+  return {
+    useDarkText: isLightTheme,
+    arabic: {
+      ...(isLightTheme && palette.arabicColor ? { color: palette.arabicColor } : undefined),
+      textShadow,
+    },
+    translation: {
+      ...(isLightTheme ? { color: '#1C1917' } : undefined),
+      textShadow,
+    },
+    source: {
+      ...(isLightTheme && palette.sourceColor ? { color: palette.sourceColor } : undefined),
+      textShadow,
+    },
+  };
+}

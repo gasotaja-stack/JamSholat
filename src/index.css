@@ -18,6 +18,12 @@
     max-width: 100%;
     overflow-x: hidden;
   }
+
+  html.jasma-native-stream-active,
+  html.jasma-native-stream-active body,
+  html.jasma-native-stream-active #root {
+    background-color: transparent !important;
+  }
 }
 
 .font-arabic {
