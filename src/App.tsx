@@ -6,7 +6,6 @@ import {
   Minimize2,
   Radio,
   Settings,
-  SlidersHorizontal,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -25,15 +24,22 @@ import {
   HEADER_SCALE,
   RUNNING_TEXT_SCALE,
   SIDEBAR_WIDTH_SCALE,
+  getCustomColorStyles,
   getGlassSurfaceStyles,
+  getTypographyStyleVars,
   isDaytimeForAutoMode,
+  resolveClockFontFamily,
   resolveTheme,
 } from './utils/themes';
 import {
   STB_SETTINGS_UPDATED_EVENT,
   fetchSettingsFromApi,
+  fetchSettingsWithStatus,
+  hasLocalSavedConfig,
+  isAdminOnlyApp,
   loadSavedConfig,
   parseStbEventDetail,
+  postSettingsToApi,
   saveConfigToStorage,
   subscribeConfigSync,
 } from './utils/configStorage';
@@ -50,6 +56,9 @@ import { MonthlyScheduleModal } from './components/MonthlyScheduleModal';
 type AppRoute = 'display' | 'admin';
 
 function getRouteFromHash(hash: string): AppRoute {
+  if (isAdminOnlyApp()) {
+    return 'admin';
+  }
   const cleaned = hash.replace(/^#/, '').trim().toLowerCase();
   if (
     cleaned === '/admin' ||
@@ -95,8 +104,18 @@ export default function App() {
   const firedScheduleKeysRef = useRef<Set<string>>(new Set());
   const lastRemoteCmdIdRef = useRef<string | null>(null);
 
+  const adminOnlyApp = isAdminOnlyApp();
+
   // Hash-based routing (#/ for main display, #/admin for remote settings page)
   useEffect(() => {
+    if (adminOnlyApp) {
+      if (window.location.hash !== '#/admin') {
+        window.history.replaceState(null, '', '#/admin');
+      }
+      setRoute('admin');
+      return;
+    }
+
     if (!window.location.hash || window.location.hash === '#') {
       window.history.replaceState(null, '', '#/');
     }
@@ -114,20 +133,27 @@ export default function App() {
 
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, []);
+  }, [adminOnlyApp]);
 
-  // Initial load from GET /api/settings (falling back seamlessly to localStorage if unavailable)
+  // Initial load from GET /api/settings on STB / web display.
+  // If STB SharedPreferences is still empty ({}) while localStorage already has user settings,
+  // seed POST /api/settings immediately so new Admin phones always pull the STB's real settings.
   useEffect(() => {
+    if (adminOnlyApp) return;
     let active = true;
-    fetchSettingsFromApi().then((remoteConfig) => {
-      if (active && remoteConfig) {
-        setConfig(remoteConfig);
+    fetchSettingsWithStatus(10000).then((res) => {
+      if (!active) return;
+      if (res.config) {
+        setConfig(res.config);
+      } else if (res.ok && res.empty && hasLocalSavedConfig()) {
+        const localCfg = loadSavedConfig();
+        postSettingsToApi(localCfg, 15000).catch(() => {});
       }
     });
     return () => {
       active = false;
     };
-  }, []);
+  }, [adminOnlyApp]);
 
   // Listen to native Android STB / WebView live update events ('stb-settings-updated')
   // Supports both CustomEvent with settings payload in `event.detail` AND signal-only events
@@ -322,6 +348,8 @@ export default function App() {
     config.hijriOffset,
     config.dhuhaMode,
     config.dhuhaManualTime,
+    config.prayerTimeModes,
+    config.prayerManualTimes,
   ]);
 
   // Compute live or simulated phase
@@ -478,11 +506,12 @@ export default function App() {
     }
   };
 
-  // ROUTE 2: #/admin — Dedicated Remote Settings Page
+  // ROUTE 2: #/admin — Dedicated Remote Settings Page (or standalone Jasma Admin app)
   if (route === 'admin') {
     return (
       <SettingsModal
         mode="page"
+        adminOnlyApp={adminOnlyApp}
         config={config}
         now={now}
         todayPrayers={todayPrayers}
@@ -492,7 +521,9 @@ export default function App() {
         activeMediaId={activeMedia?.item.id ?? null}
         onUpdate={commitConfig}
         onClose={() => {
-          window.location.hash = '#/';
+          if (!adminOnlyApp) {
+            window.location.hash = '#/';
+          }
         }}
         onTriggerSimulation={handleTriggerSimulation}
         onPlayScheduledMedia={handlePlayScheduledMediaNow}
@@ -505,6 +536,20 @@ export default function App() {
   const isDaytime = isDaytimeForAutoMode(now, todayPrayers);
   const theme = resolveTheme(config.theme, config.accentColor, config.colorMode, isDaytime);
   const glassStyles = getGlassSurfaceStyles(theme, config.glassOpacity);
+  const customStyle = getCustomColorStyles(
+    config.customColors,
+    Boolean(theme.isGlass),
+    config.glassOpacity
+  );
+  const typographyVars = getTypographyStyleVars(
+    config.uiFont,
+    config.clockFont,
+    config.arabicFont
+  );
+  const clockFontStyle = { fontFamily: resolveClockFontFamily(config.clockFont) };
+  const headerBarStyle = customStyle.enabled ? customStyle.header : glassStyles.header;
+  const surfacePanelStyle = customStyle.enabled ? customStyle.surface : glassStyles.surface;
+  const marqueeBarStyle = customStyle.enabled ? customStyle.marquee : glassStyles.marquee;
   const headerScale = HEADER_SCALE[config.headerSize] || HEADER_SCALE.lg;
   const sidebarWidthClass = SIDEBAR_WIDTH_SCALE[config.prayerTimeSize] || SIDEBAR_WIDTH_SCALE.md;
   const runningTextScale = RUNNING_TEXT_SCALE[config.runningTextSize] || RUNNING_TEXT_SCALE.md;
@@ -526,6 +571,7 @@ export default function App() {
     <div
       onMouseMove={pokeControls}
       onClick={pokeControls}
+      style={{ ...typographyVars, ...(customStyle.enabled ? customStyle.root : undefined) }}
       className={`relative h-screen w-screen overflow-hidden flex flex-col select-none ${theme.rootBg}`}
     >
       {/* Seamless Full-Screen Slide Wallpaper & Video/Live Portal Backdrop for Glass & Transparent Themes */}
@@ -572,25 +618,35 @@ export default function App() {
       {/* TOP HEADER BAR — Clock | Mosque Identity | Date & Next Prayer Countdown */}
       {config.layout === 'clock-focus' ? (
         <header
-          style={glassStyles.header}
+          style={headerBarStyle}
           className={`relative z-20 shrink-0 border-b ${theme.headerBg} ${theme.headerBorder} px-4 sm:px-6 lg:px-8 py-2.5 sm:py-3`}
         >
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
             <div className="min-w-0">
               <h1
+                style={customStyle.enabled ? customStyle.primaryText : undefined}
                 className={`${headerScale.title} font-bold tracking-tight truncate ${theme.primaryText}`}
               >
                 {config.mosqueName}
               </h1>
-              <p className={`${headerScale.address} truncate ${theme.secondaryText}`}>
+              <p
+                style={customStyle.enabled ? customStyle.mutedText : undefined}
+                className={`${headerScale.address} truncate ${theme.secondaryText}`}
+              >
                 {config.mosqueAddress}
               </p>
             </div>
             <div className="sm:text-right flex flex-col sm:items-end justify-center shrink-0">
-              <p className={`${headerScale.date} font-semibold truncate ${theme.primaryText}`}>
+              <p
+                style={customStyle.enabled ? customStyle.primaryText : undefined}
+                className={`${headerScale.date} font-semibold truncate ${theme.primaryText}`}
+              >
                 {gregorianLabel}
               </p>
-              <p className={`${headerScale.subdate} ${theme.secondaryText}`}>
+              <p
+                style={customStyle.enabled ? customStyle.mutedText : undefined}
+                className={`${headerScale.subdate} ${theme.secondaryText}`}
+              >
                 {hijriInfo.formatted}
               </p>
             </div>
@@ -598,13 +654,17 @@ export default function App() {
         </header>
       ) : (
         <header
-          style={glassStyles.header}
+          style={headerBarStyle}
           className={`relative z-20 shrink-0 border-b ${theme.headerBg} ${theme.headerBorder} px-4 sm:px-6 lg:px-8 ${headerScale.headerPad}`}
         >
           <div className="grid grid-cols-1 md:grid-cols-12 items-center gap-3 md:gap-4">
             {/* Left: Digital Clock */}
             <div className="md:col-span-4 flex items-baseline gap-2.5">
               <div
+                style={{
+                  ...clockFontStyle,
+                  ...(customStyle.enabled ? customStyle.clockText : undefined),
+                }}
                 className={`tabular-clock font-bold tracking-tight leading-none ${theme.clockText} ${headerScale.clock}`}
               >
                 <span>{hoursStr}</span>
@@ -616,7 +676,10 @@ export default function App() {
                   </span>
                 )}
               </div>
-              <span className={`${headerScale.tz} font-semibold ${theme.mutedText}`}>
+              <span
+                style={customStyle.enabled ? customStyle.mutedText : undefined}
+                className={`${headerScale.tz} font-semibold ${theme.mutedText}`}
+              >
                 {getTimezoneLabel(config.tz)}
               </span>
             </div>
@@ -624,28 +687,42 @@ export default function App() {
             {/* Center: Mosque Identity */}
             <div className="md:col-span-4 md:text-center min-w-0">
               <h1
+                style={customStyle.enabled ? customStyle.primaryText : undefined}
                 className={`${headerScale.title} font-bold tracking-tight truncate ${theme.primaryText}`}
               >
                 {config.mosqueName}
               </h1>
-              <p className={`${headerScale.address} truncate mt-0.5 ${theme.secondaryText}`}>
+              <p
+                style={customStyle.enabled ? customStyle.mutedText : undefined}
+                className={`${headerScale.address} truncate mt-0.5 ${theme.secondaryText}`}
+              >
                 {config.mosqueAddress}
               </p>
             </div>
 
             {/* Right: Dual Calendar + Countdown to Next Prayer */}
             <div className="md:col-span-4 md:text-right flex flex-col md:items-end justify-center min-w-0">
-              <p className={`${headerScale.date} font-semibold truncate ${theme.primaryText}`}>
+              <p
+                style={customStyle.enabled ? customStyle.primaryText : undefined}
+                className={`${headerScale.date} font-semibold truncate ${theme.primaryText}`}
+              >
                 {gregorianLabel}
               </p>
               <div
+                style={customStyle.enabled ? customStyle.mutedText : undefined}
                 className={`flex flex-wrap items-center md:justify-end gap-x-2 gap-y-0.5 ${headerScale.subdate} mt-0.5 ${theme.secondaryText}`}
               >
                 <span>{hijriInfo.formatted}</span>
                 <span aria-hidden="true" className="opacity-50">
                   ·
                 </span>
-                <span className={`tabular-clock font-semibold ${theme.accentText}`}>
+                <span
+                  style={{
+                    ...clockFontStyle,
+                    ...(customStyle.enabled ? customStyle.accentText : undefined),
+                  }}
+                  className={`tabular-clock font-semibold ${theme.accentText}`}
+                >
                   Menuju {phaseState.nextPrayer.label} -{formatCountdown(phaseState.secondsRemaining)}
                 </span>
               </div>
@@ -724,20 +801,12 @@ export default function App() {
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            title="Pengaturan Cepat (Modal Live Preview)"
+            title="Pengaturan Lengkap (Tampilan, Jadwal, Konten, Koneksi & Akun)"
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-white/15 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer"
           >
             <Settings className="w-4 h-4 text-emerald-300" />
             <span className="hidden sm:inline">Pengaturan</span>
           </button>
-          <a
-            href="#/admin"
-            title="Buka Halaman Panel Admin (#/admin)"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-white/15 text-xs font-medium whitespace-nowrap transition-colors"
-          >
-            <SlidersHorizontal className="w-4 h-4 text-sky-300" />
-            <span className="hidden sm:inline">Admin</span>
-          </a>
           <button
             type="button"
             onClick={toggleFullscreen}
@@ -767,6 +836,8 @@ export default function App() {
                 showDhuha={config.showDhuha}
                 visiblePrayers={config.visiblePrayers}
                 glassOpacity={config.glassOpacity}
+                customColors={config.customColors}
+                clockFont={config.clockFont}
                 layout="sidebar"
                 size={config.prayerTimeSize}
                 theme={theme}
@@ -810,6 +881,8 @@ export default function App() {
                 showDhuha={config.showDhuha}
                 visiblePrayers={config.visiblePrayers}
                 glassOpacity={config.glassOpacity}
+                customColors={config.customColors}
+                clockFont={config.clockFont}
                 layout="sidebar-right"
                 size={config.prayerTimeSize}
                 theme={theme}
@@ -827,6 +900,8 @@ export default function App() {
                 showDhuha={config.showDhuha}
                 visiblePrayers={config.visiblePrayers}
                 glassOpacity={config.glassOpacity}
+                customColors={config.customColors}
+                clockFont={config.clockFont}
                 layout="top-strip"
                 size={config.prayerTimeSize}
                 theme={theme}
@@ -868,6 +943,8 @@ export default function App() {
                 showDhuha={config.showDhuha}
                 visiblePrayers={config.visiblePrayers}
                 glassOpacity={config.glassOpacity}
+                customColors={config.customColors}
+                clockFont={config.clockFont}
                 layout="floating"
                 size={config.prayerTimeSize}
                 theme={theme}
@@ -879,11 +956,15 @@ export default function App() {
             <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
               <aside
                 aria-label="Jam Utama dan Hitung Mundur"
-                style={glassStyles.surface}
+                style={surfacePanelStyle}
                 className={`pointer-events-auto lg:w-[36%] xl:w-[38%] shrink-0 border-b lg:border-b-0 lg:border-r ${theme.surfaceBg} ${theme.surfaceBorder} px-6 py-5 lg:py-8 flex flex-col items-center justify-center text-center gap-4 lg:gap-6`}
               >
                 <div className="space-y-1">
                   <div
+                    style={{
+                      ...clockFontStyle,
+                      ...(customStyle.enabled ? customStyle.clockText : undefined),
+                    }}
                     className={`tabular-clock font-bold tracking-tight leading-none ${theme.clockText} text-5xl sm:text-6xl lg:text-7xl xl:text-8xl`}
                   >
                     <span>{hoursStr}</span>
@@ -893,35 +974,56 @@ export default function App() {
                   <div className="flex items-center justify-center gap-2">
                     {config.showSeconds && (
                       <span
+                        style={{
+                          ...clockFontStyle,
+                          ...(customStyle.enabled ? customStyle.mutedText : undefined),
+                        }}
                         className={`tabular-clock text-xl sm:text-2xl xl:text-3xl font-semibold ${theme.secondaryText}`}
                       >
                         :{secsStr}
                       </span>
                     )}
-                    <span className={`text-sm sm:text-base font-semibold ${theme.mutedText}`}>
+                    <span
+                      style={customStyle.enabled ? customStyle.mutedText : undefined}
+                      className={`text-sm sm:text-base font-semibold ${theme.mutedText}`}
+                    >
                       {getTimezoneLabel(config.tz)}
                     </span>
                   </div>
                 </div>
 
                 <div
+                  style={customStyle.enabled ? customStyle.activeCard : undefined}
                   className={`w-full max-w-sm rounded-xl border px-5 py-4 ${theme.accentActiveCard}`}
                 >
-                  <p className={`text-xs sm:text-sm font-medium tracking-wide ${theme.accentActiveSub}`}>
+                  <p
+                    style={customStyle.enabled ? customStyle.primaryText : undefined}
+                    className={`text-xs sm:text-sm font-medium tracking-wide ${theme.accentActiveSub}`}
+                  >
                     Menuju Waktu {phaseState.nextPrayer.label}
                   </p>
                   <p
+                    style={{
+                      ...clockFontStyle,
+                      ...(customStyle.enabled ? customStyle.accentText : undefined),
+                    }}
                     className={`tabular-clock text-3xl sm:text-4xl xl:text-5xl font-bold mt-1 leading-none ${theme.accentActiveText}`}
                   >
                     -{formatCountdown(phaseState.secondsRemaining)}
                   </p>
-                  <p className={`text-xs mt-2 opacity-85 ${theme.accentActiveSub}`}>
+                  <p
+                    style={customStyle.enabled ? customStyle.mutedText : undefined}
+                    className={`text-xs mt-2 opacity-85 ${theme.accentActiveSub}`}
+                  >
                     Jadwal {phaseState.nextPrayer.label}: {phaseState.nextPrayer.formatted}{' '}
                     {getTimezoneLabel(config.tz)}
                   </p>
                 </div>
 
-                <p className={`text-xs sm:text-sm truncate max-w-full ${theme.mutedText}`}>
+                <p
+                  style={customStyle.enabled ? customStyle.mutedText : undefined}
+                  className={`text-xs sm:text-sm truncate max-w-full ${theme.mutedText}`}
+                >
                   {config.locationName}
                 </p>
               </aside>
@@ -949,6 +1051,8 @@ export default function App() {
                 showDhuha={config.showDhuha}
                 visiblePrayers={config.visiblePrayers}
                 glassOpacity={config.glassOpacity}
+                customColors={config.customColors}
+                clockFont={config.clockFont}
                 layout="classic"
                 size={config.prayerTimeSize}
                 theme={theme}
@@ -978,6 +1082,8 @@ export default function App() {
                 showDhuha={config.showDhuha}
                 visiblePrayers={config.visiblePrayers}
                 glassOpacity={config.glassOpacity}
+                customColors={config.customColors}
+                clockFont={config.clockFont}
                 layout="classic"
                 size={config.prayerTimeSize}
                 theme={theme}
@@ -990,7 +1096,7 @@ export default function App() {
       {/* RUNNING TEXT FOOTER BAR */}
       <footer
         aria-label="Informasi Berjalan"
-        style={glassStyles.marquee}
+        style={{ ...marqueeBarStyle, ...(customStyle.enabled ? customStyle.marqueeText : undefined) }}
         className={`relative z-20 shrink-0 ${runningTextScale.bar} border-t ${theme.marqueeBg} ${theme.marqueeBorder} ${theme.marqueeText} flex items-center overflow-hidden`}
       >
         <div
@@ -1020,6 +1126,10 @@ export default function App() {
         phaseState={phaseState}
         mosqueName={config.mosqueName}
         now={now}
+        customColors={config.customColors}
+        uiFont={config.uiFont}
+        clockFont={config.clockFont}
+        arabicFont={config.arabicFont}
         onExitSimulation={() => {
           setSimulation(null);
           soundEngine.stopCustomAudio();

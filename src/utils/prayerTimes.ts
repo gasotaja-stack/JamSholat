@@ -146,13 +146,43 @@ export function formatCountdown(totalSeconds: number): string {
 }
 
 /**
- * Offline prayer time calculation powered by the `adhan` astronomical library.
- * Works 100% locally with zero internet API dependency.
+ * Menerapkan ketentuan waktu sholat manual (batas minimal):
+ * - Jika waktu sholat sebenarnya < waktu manual -> tampilkan waktu manual
+ * - Jika waktu sholat sebenarnya >= waktu manual -> tampilkan waktu sholat sebenarnya
  */
-export function calculatePrayerTimesForDate(
+export function resolveManualPrayerFloor(
+  actualTime: Date,
+  manualHHMM: string | undefined,
+  baseDate: Date
+): { time: Date; usedManual: boolean } {
+  if (typeof manualHHMM !== 'string') {
+    return { time: actualTime, usedManual: false };
+  }
+  const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(manualHHMM.trim());
+  if (!match) {
+    return { time: actualTime, usedManual: false };
+  }
+  const manualTime = new Date(
+    baseDate.getFullYear(),
+    baseDate.getMonth(),
+    baseDate.getDate(),
+    Number(match[1]),
+    Number(match[2]),
+    0,
+    0
+  );
+  if (actualTime.getTime() < manualTime.getTime()) {
+    return { time: manualTime, usedManual: true };
+  }
+  return { time: actualTime, usedManual: false };
+}
+
+/**
+ * Menghitung jadwal sholat astronomis murni (termasuk ihtiyat/koreksi menit) tanpa override manual.
+ */
+export function calculateAutomaticPrayerTimesForDate(
   date: Date,
-  config: Pick<JwsConfig, 'lat' | 'lng' | 'tz' | 'calcMethod' | 'corrections'> &
-    Partial<Pick<JwsConfig, 'dhuhaMode' | 'dhuhaManualTime'>>
+  config: Pick<JwsConfig, 'lat' | 'lng' | 'tz' | 'calcMethod' | 'corrections'>
 ): PrayerTimeEntry[] {
   const lat = Number.isFinite(config.lat) ? Math.max(-65, Math.min(65, config.lat)) : -6.1862;
   const lng = Number.isFinite(config.lng) ? Math.max(-180, Math.min(180, config.lng)) : 106.8341;
@@ -181,43 +211,53 @@ export function calculatePrayerTimesForDate(
     };
   };
 
-  const buildDhuhaEntry = (): PrayerTimeEntry => {
-    if (config.dhuhaMode === 'manual' && typeof config.dhuhaManualTime === 'string') {
-      const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(config.dhuhaManualTime.trim());
-      if (match) {
-        const dt = new Date(
-          date.getFullYear(),
-          date.getMonth(),
-          date.getDate(),
-          Number(match[1]),
-          Number(match[2]),
-          0,
-          0
-        );
-        return {
-          key: 'dhuha',
-          label: 'Dhuha',
-          time: dt,
-          formatted: formatTimeHHMM(dt),
-          isFiveDaily: false,
-        };
-      }
-    }
-    // Otomatis: ~20 menit setelah terbit/Syuruq (+ koreksi manual dhuha)
-    return buildEntry('dhuha', 'Dhuha', adhanTimes.sunrise, false, 20 + (config.corrections.dhuha || 0));
-  };
-
   return [
     // Imsak = 10 menit sebelum Subuh (+ koreksi manual imsak)
     buildEntry('imsak', 'Imsak', adhanTimes.fajr, false, -10 + (config.corrections.imsak || 0)),
     buildEntry('subuh', 'Subuh', adhanTimes.fajr, true),
     buildEntry('syuruq', 'Syuruq', adhanTimes.sunrise, false),
-    buildDhuhaEntry(),
+    // Dhuha otomatis: ~20 menit setelah terbit/Syuruq (+ koreksi manual dhuha)
+    buildEntry('dhuha', 'Dhuha', adhanTimes.sunrise, false, 20 + (config.corrections.dhuha || 0)),
     buildEntry('dzuhur', isFriday ? 'Jumat' : 'Dzuhur', adhanTimes.dhuhr, true),
     buildEntry('ashar', 'Ashar', adhanTimes.asr, true),
     buildEntry('maghrib', 'Maghrib', adhanTimes.maghrib, true),
     buildEntry('isya', 'Isya', adhanTimes.isha, true),
   ];
+}
+
+/**
+ * Offline prayer time calculation powered by the `adhan` astronomical library.
+ * Mendukung mode Otomatis & Manual (ketentuan batas minimal: jika waktu asli < manual pakai manual,
+ * jika waktu asli > manual pakai waktu asli) untuk seluruh 8 waktu sholat.
+ */
+export function calculatePrayerTimesForDate(
+  date: Date,
+  config: Pick<JwsConfig, 'lat' | 'lng' | 'tz' | 'calcMethod' | 'corrections'> &
+    Partial<Pick<JwsConfig, 'dhuhaMode' | 'dhuhaManualTime' | 'prayerTimeModes' | 'prayerManualTimes'>>
+): PrayerTimeEntry[] {
+  const automaticEntries = calculateAutomaticPrayerTimesForDate(date, config);
+
+  return automaticEntries.map((entry) => {
+    const mode =
+      config.prayerTimeModes?.[entry.key] ??
+      (entry.key === 'dhuha' ? config.dhuhaMode : 'auto') ??
+      'auto';
+    if (mode !== 'manual') {
+      return entry;
+    }
+    const manualStr =
+      config.prayerManualTimes?.[entry.key] ??
+      (entry.key === 'dhuha' ? config.dhuhaManualTime : undefined);
+    const resolved = resolveManualPrayerFloor(entry.time, manualStr, date);
+    if (!resolved.usedManual) {
+      return entry;
+    }
+    return {
+      ...entry,
+      time: resolved.time,
+      formatted: formatTimeHHMM(resolved.time),
+    };
+  });
 }
 
 // Hijri calendar conversion (Tabular Kuwaiti Algorithm - offline, standard for Indonesia)

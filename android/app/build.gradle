@@ -7,13 +7,33 @@ android {
         applicationId "com.sekolah.jamsholat"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 5
+        versionName "5.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    buildFeatures {
+        buildConfig = true
+    }
+    flavorDimensions += "appMode"
+    productFlavors {
+        stb {
+            dimension "appMode"
+            applicationId "com.sekolah.jamsholat"
+            versionCode 5
+            versionName "5.0"
+            buildConfigField "boolean", "IS_ADMIN_ONLY_APP", "false"
+        }
+        admin {
+            dimension "appMode"
+            applicationId "com.sekolah.jamsholat.admin"
+            versionCode 5
+            versionName "5.0-admin"
+            buildConfigField "boolean", "IS_ADMIN_ONLY_APP", "true"
         }
     }
     buildTypes {

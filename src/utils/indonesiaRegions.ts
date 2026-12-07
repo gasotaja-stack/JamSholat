@@ -1,3 +1,6 @@
+import { INDONESIAN_CITIES } from '../data/indonesianCities';
+import { buildQueryString, fetchExternalJson } from './externalFetch';
+
 export type AdminLevel = 'all' | 'kota' | 'kecamatan' | 'desa';
 
 export interface WilayahOption {
@@ -174,6 +177,70 @@ function classifyNominatimItem(item: NominatimItem): {
   };
 }
 
+interface OpenMeteoGeoItem {
+  id: number;
+  name: string;
+  latitude: number;
+  longitude: number;
+  admin1?: string;
+  admin2?: string;
+  admin3?: string;
+  country_code?: string;
+}
+
+interface OpenMeteoGeoResponse {
+  results?: OpenMeteoGeoItem[];
+}
+
+function normalizeRegionToken(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/^(kabupaten|kab\.?|kota|administrasi|kecamatan|kec\.?|desa|kelurahan|provinsi)\s+/gi, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function resolveOfflineCityFallback(parts: {
+  province?: string;
+  regency?: string;
+}): { lat: number; lng: number; tz: number; matchedLevel: string } | null {
+  const regNorm = normalizeRegionToken(parts.regency || '');
+  const provNorm = normalizeRegionToken(parts.province || '');
+
+  if (regNorm) {
+    const exactReg = INDONESIAN_CITIES.find((c) => {
+      const cn = normalizeRegionToken(c.name);
+      return cn === regNorm || cn.includes(regNorm) || regNorm.includes(cn);
+    });
+    if (exactReg) {
+      return {
+        lat: exactReg.lat,
+        lng: exactReg.lng,
+        tz: exactReg.tz,
+        matchedLevel: `${exactReg.name} (offline)`,
+      };
+    }
+  }
+
+  if (provNorm) {
+    const byProv = INDONESIAN_CITIES.find((c) => {
+      const pn = normalizeRegionToken(c.province);
+      return pn === provNorm || pn.includes(provNorm) || provNorm.includes(pn);
+    });
+    if (byProv) {
+      return {
+        lat: byProv.lat,
+        lng: byProv.lng,
+        tz: byProv.tz,
+        matchedLevel: `${byProv.province} (offline)`,
+      };
+    }
+  }
+
+  return null;
+}
+
 export async function searchIndonesianLocations(
   query: string,
   levelFilter: AdminLevel = 'all',
@@ -182,7 +249,7 @@ export async function searchIndonesianLocations(
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
 
-  const params = new URLSearchParams({
+  const qs = buildQueryString({
     q: trimmed,
     format: 'jsonv2',
     addressdetails: '1',
@@ -191,18 +258,23 @@ export async function searchIndonesianLocations(
     limit: '15',
   });
 
-  const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
-    signal,
-    headers: {
-      Accept: 'application/json',
-    },
-  });
-
-  if (!res.ok) {
-    throw new Error(`Gagal mencari wilayah (${res.status})`);
+  let data: NominatimItem[] = [];
+  let nomFailed = false;
+  try {
+    data = await fetchExternalJson<NominatimItem[]>(
+      `https://nominatim.openstreetmap.org/search?${qs}`,
+      {
+        signal,
+        headers: {
+          Accept: 'application/json',
+        },
+      }
+    );
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    nomFailed = true;
   }
 
-  const data: NominatimItem[] = await res.json();
   const seen = new Set<string>();
   const results: RegionSearchResult[] = [];
 
@@ -238,6 +310,53 @@ export async function searchIndonesianLocations(
     });
   }
 
+  // Fallback ke Open-Meteo Geocoding API jika Nominatim gagal atau kosong
+  if (results.length === 0) {
+    try {
+      const omQs = buildQueryString({
+        name: trimmed,
+        count: '12',
+        language: 'id',
+        format: 'json',
+        countryCode: 'ID',
+      });
+      const omRes = await fetchExternalJson<OpenMeteoGeoResponse>(
+        `https://geocoding-api.open-meteo.com/v1/search?${omQs}`,
+        { signal }
+      );
+      for (const item of omRes.results || []) {
+        const lat = Number(Number(item.latitude).toFixed(4));
+        const lng = Number(Number(item.longitude).toFixed(4));
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        const province = item.admin1 || '';
+        const subParts = [item.admin2, province].filter(
+          (p): p is string => Boolean(p && p.toLowerCase() !== item.name.toLowerCase())
+        );
+        const sublabel = subParts.join(', ') || 'Indonesia';
+        const dedupeKey = `${item.name.toLowerCase()}|${sublabel.toLowerCase()}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        const tz = resolveIndonesianTimezone(province, lng);
+        results.push({
+          id: `om-${item.id}`,
+          name: item.name,
+          level: levelFilter === 'all' ? 'kota' : levelFilter,
+          levelLabel: 'Wilayah',
+          sublabel,
+          fullName: sublabel !== 'Indonesia' ? `${item.name}, ${sublabel}` : item.name,
+          lat,
+          lng,
+          tz,
+        });
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      if (nomFailed) {
+        throw err;
+      }
+    }
+  }
+
   return results;
 }
 
@@ -256,9 +375,9 @@ async function fetchWilayahJson(endpoint: string, signal?: AbortSignal): Promise
   let lastError: unknown = null;
   for (const base of WILAYAH_BASES) {
     try {
-      const res = await fetch(`${base}/${endpoint}`, { signal });
-      if (!res.ok) continue;
-      const raw: { id: string; name: string }[] = await res.json();
+      const raw = await fetchExternalJson<{ id: string; name: string }[]>(`${base}/${endpoint}`, {
+        signal,
+      });
       const formatted = raw.map((item) => ({
         id: String(item.id),
         name: toTitleCase(item.name),
@@ -291,7 +410,8 @@ export function fetchVillages(districtId: string, signal?: AbortSignal): Promise
 
 /**
  * Resolves exact coordinates for a cascading selection (Provinsi -> Kota/Kab -> Kecamatan -> Desa/Kampung),
- * automatically falling back to Kecamatan or Kota/Kab coordinates if a small village isn't indexed.
+ * automatically falling back from Nominatim -> Open-Meteo Geocoding -> Built-in Indonesian Cities
+ * so regional selection works reliably even on older Android 6 WebViews or offline STBs.
  */
 export async function geocodeIndonesianHierarchy(parts: {
   province?: string;
@@ -300,45 +420,50 @@ export async function geocodeIndonesianHierarchy(parts: {
   village?: string;
 }): Promise<{ lat: number; lng: number; tz: number; matchedLevel: string } | null> {
   const cleanRegency = (parts.regency || '').replace(/^(Kabupaten|Kota)\s+/i, '');
-  const candidates: { query: string; label: string }[] = [];
+  const candidates: { query: string; shortName: string; label: string }[] = [];
 
   if (parts.village && parts.district && cleanRegency) {
     candidates.push({
       query: `${parts.village}, ${parts.district}, ${cleanRegency}, Indonesia`,
+      shortName: parts.village,
       label: `Desa/Kampung ${parts.village}`,
     });
   }
   if (parts.district && cleanRegency) {
     candidates.push({
       query: `${parts.district}, ${cleanRegency}, ${parts.province || ''}, Indonesia`,
+      shortName: parts.district,
       label: `Kecamatan ${parts.district}`,
     });
   }
   if (cleanRegency) {
     candidates.push({
       query: `${parts.regency || cleanRegency}, ${parts.province || ''}, Indonesia`,
+      shortName: cleanRegency,
       label: parts.regency || cleanRegency,
     });
   }
   if (parts.province) {
     candidates.push({
       query: `${parts.province}, Indonesia`,
+      shortName: parts.province,
       label: parts.province,
     });
   }
 
+  // 1. Coba Nominatim (dengan auto-proxy pada STB Android 6)
   for (const cand of candidates) {
     try {
-      const params = new URLSearchParams({
+      const qs = buildQueryString({
         q: cand.query,
         format: 'jsonv2',
         countrycodes: 'id',
         limit: '1',
       });
-      const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`);
-      if (!res.ok) continue;
-      const items: NominatimItem[] = await res.json();
-      if (items.length > 0) {
+      const items = await fetchExternalJson<NominatimItem[]>(
+        `https://nominatim.openstreetmap.org/search?${qs}`
+      );
+      if (Array.isArray(items) && items.length > 0) {
         const lat = Number(parseFloat(items[0].lat).toFixed(4));
         const lng = Number(parseFloat(items[0].lon).toFixed(4));
         if (Number.isFinite(lat) && Number.isFinite(lng)) {
@@ -351,9 +476,49 @@ export async function geocodeIndonesianHierarchy(parts: {
         }
       }
     } catch {
-      // Try next broader level
+      // Lanjut ke kandidat berikutnya
     }
   }
 
-  return null;
+  // 2. Fallback ke Open-Meteo Geocoding API (cepat & jarang rate-limit)
+  const provNorm = normalizeRegionToken(parts.province || '');
+  for (const cand of candidates) {
+    try {
+      const omQs = buildQueryString({
+        name: cand.shortName,
+        count: '5',
+        language: 'id',
+        format: 'json',
+        countryCode: 'ID',
+      });
+      const omRes = await fetchExternalJson<OpenMeteoGeoResponse>(
+        `https://geocoding-api.open-meteo.com/v1/search?${omQs}`
+      );
+      const list = omRes.results || [];
+      if (list.length > 0) {
+        const best =
+          (provNorm
+            ? list.find((it) => normalizeRegionToken(it.admin1 || '').includes(provNorm))
+            : undefined) || list[0];
+        const lat = Number(Number(best.latitude).toFixed(4));
+        const lng = Number(Number(best.longitude).toFixed(4));
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          return {
+            lat,
+            lng,
+            tz: resolveIndonesianTimezone(parts.province || best.admin1 || '', lng),
+            matchedLevel: cand.label,
+          };
+        }
+      }
+    } catch {
+      // Lanjut ke kandidat berikutnya
+    }
+  }
+
+  // 3. Fallback offline ke daftar kota Indonesia bawaan agar selalu bisa diterapkan
+  return resolveOfflineCityFallback({
+    province: parts.province,
+    regency: parts.regency,
+  });
 }

@@ -1,6 +1,17 @@
 import React from 'react';
-import { DisplaySizeOption, PrayerKey, PrayerTimeEntry } from '../types/jws';
-import { ThemeTokens, getGlassSurfaceStyles } from '../utils/themes';
+import {
+  ClockFontId,
+  CustomThemeColors,
+  DisplaySizeOption,
+  PrayerKey,
+  PrayerTimeEntry,
+} from '../types/jws';
+import {
+  ThemeTokens,
+  getCustomColorStyles,
+  getGlassSurfaceStyles,
+  resolveClockFontFamily,
+} from '../utils/themes';
 
 export type PrayerStripLayout = 'classic' | 'sidebar' | 'sidebar-right' | 'top-strip' | 'floating';
 
@@ -12,6 +23,8 @@ interface PrayerStripProps {
   showDhuha: boolean;
   visiblePrayers?: Record<PrayerKey, boolean>;
   glassOpacity?: number;
+  customColors?: CustomThemeColors;
+  clockFont?: ClockFontId;
   layout: PrayerStripLayout;
   size: DisplaySizeOption;
   theme: ThemeTokens;
@@ -89,6 +102,8 @@ export const PrayerStrip: React.FC<PrayerStripProps> = ({
   showDhuha,
   visiblePrayers: visiblePrayersMap,
   glassOpacity,
+  customColors,
+  clockFont,
   layout,
   size,
   theme,
@@ -107,6 +122,9 @@ export const PrayerStrip: React.FC<PrayerStripProps> = ({
   const nowMs = now.getTime();
   const isLight = theme.isLight;
   const glassStyles = getGlassSurfaceStyles(theme, glassOpacity);
+  const cs = getCustomColorStyles(customColors, Boolean(theme.isGlass), glassOpacity);
+  const clockFontStyle = clockFont ? { fontFamily: resolveClockFontFamily(clockFont) } : undefined;
+  const surfaceStyle = cs.enabled ? cs.surface : glassStyles.surface;
 
   if (layout === 'sidebar' || layout === 'sidebar-right') {
     const scale = SIDEBAR_SCALE[size] || SIDEBAR_SCALE.md;
@@ -118,14 +136,20 @@ export const PrayerStrip: React.FC<PrayerStripProps> = ({
     return (
       <aside
         aria-label="Jadwal Waktu Sholat"
-        style={glassStyles.surface}
+        style={surfaceStyle}
         className={`pointer-events-auto flex flex-col h-full ${borderSide} ${theme.surfaceBg} ${theme.surfaceBorder} px-4 py-3.5 gap-3`}
       >
         <div className="shrink-0 flex items-center justify-between px-1.5 pb-2 border-b border-current/10">
-          <span className={`text-xs font-semibold tracking-wider ${theme.mutedText}`}>
+          <span
+            style={cs.enabled ? cs.mutedText : undefined}
+            className={`text-xs font-semibold tracking-wider ${theme.mutedText}`}
+          >
             Jadwal Sholat Hari Ini
           </span>
-          <span className={`text-xs tabular-clock ${theme.mutedText}`}>
+          <span
+            style={{ ...clockFontStyle, ...(cs.enabled ? cs.mutedText : undefined) }}
+            className={`text-xs tabular-clock ${theme.mutedText}`}
+          >
             {count} Waktu
           </span>
         </div>
@@ -142,7 +166,7 @@ export const PrayerStrip: React.FC<PrayerStripProps> = ({
             return (
               <div
                 key={entry.key}
-                style={!isNext ? glassStyles.card : undefined}
+                style={cs.enabled ? (isNext ? cs.activeCard : cs.card) : !isNext ? glassStyles.card : undefined}
                 className={`flex-1 min-h-0 ${cardMaxHeightClass} flex items-center justify-between ${scale.cardPad} ${
                   theme.isGlass ? 'rounded-2xl' : 'rounded-xl'
                 } border transition-colors ${isNext
@@ -156,6 +180,15 @@ export const PrayerStrip: React.FC<PrayerStripProps> = ({
               >
                 <div className="flex flex-col min-w-0">
                   <span
+                    style={
+                      cs.enabled
+                        ? isNext
+                          ? cs.primaryText
+                          : isPassed
+                            ? { ...cs.mutedText, opacity: 0.6 }
+                            : cs.primaryText
+                        : undefined
+                    }
                     className={`${scale.label} font-semibold tracking-wide truncate ${isNext
                       ? isLight
                         ? 'text-white'
@@ -168,13 +201,26 @@ export const PrayerStrip: React.FC<PrayerStripProps> = ({
                     {entry.label}
                   </span>
                   {isNext && (
-                    <span className={`${scale.nextTag} font-medium ${theme.accentActiveSub}`}>
+                    <span
+                      style={cs.enabled ? cs.accentText : undefined}
+                      className={`${scale.nextTag} font-medium ${theme.accentActiveSub}`}
+                    >
                       Waktu Berikutnya
                     </span>
                   )}
                 </div>
 
                 <span
+                  style={{
+                    ...clockFontStyle,
+                    ...(cs.enabled
+                      ? isNext
+                        ? cs.accentText
+                        : isPassed
+                          ? { ...cs.mutedText, opacity: 0.6 }
+                          : cs.primaryText
+                      : undefined),
+                  }}
                   className={`tabular-clock ${scale.time} font-bold tracking-tight ${isNext
                     ? theme.accentActiveText
                     : isPassed
@@ -222,7 +268,7 @@ export const PrayerStrip: React.FC<PrayerStripProps> = ({
   return (
     <section
       aria-label="Jadwal Waktu Sholat"
-      style={glassStyles.surface}
+      style={surfaceStyle}
       className={`pointer-events-auto ${sectionContainerClass}`}
     >
       <div className={`grid gap-2 sm:gap-2.5 ${gridColsClass}`}>
@@ -271,13 +317,22 @@ export const PrayerStrip: React.FC<PrayerStripProps> = ({
           return (
             <div
               key={entry.key}
-              style={!isNext ? glassStyles.card : undefined}
+              style={cs.enabled ? (isNext ? cs.activeCard : cs.card) : !isNext ? glassStyles.card : undefined}
               className={`relative flex flex-col items-center justify-center ${scale.cardPad} ${
                 theme.isGlass ? 'rounded-2xl' : 'rounded-lg'
               } border transition-colors ${cardClass}`}
             >
               <div className="flex items-center gap-1.5 mb-1">
                 <span
+                  style={
+                    cs.enabled
+                      ? isNext
+                        ? cs.primaryText
+                        : isPassed
+                          ? { ...cs.mutedText, opacity: 0.6 }
+                          : cs.mutedText
+                      : undefined
+                  }
                   className={`${scale.label} font-semibold tracking-wide whitespace-nowrap ${labelColorClass}`}
                 >
                   {entry.label}
@@ -285,12 +340,23 @@ export const PrayerStrip: React.FC<PrayerStripProps> = ({
               </div>
 
               <span
+                style={{
+                  ...clockFontStyle,
+                  ...(cs.enabled
+                    ? isNext
+                      ? cs.accentText
+                      : isPassed
+                        ? { ...cs.mutedText, opacity: 0.6 }
+                        : cs.primaryText
+                    : undefined),
+                }}
                 className={`tabular-clock ${scale.time} font-bold tracking-tight leading-none ${timeColorClass}`}
               >
                 {entry.formatted}
               </span>
 
               <span
+                style={cs.enabled && isNext ? cs.accentText : undefined}
                 className={`${scale.nextTag} font-medium leading-none ${isNext ? theme.accentActiveSub : 'opacity-0 select-none'
                   }`}
               >

@@ -17,6 +17,7 @@ import {
   extractYoutubeEmbedUrl,
   getLocalVideoBlob,
   isSafeHttpUrl,
+  resolvePlayableMediaUrl,
 } from '../utils/videoStore';
 import {
   BuiltSlide,
@@ -82,16 +83,18 @@ const VideoSlidePlayer: React.FC<VideoSlidePlayerProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(
-    video.sourceType === 'url' && isSafeHttpUrl(video.url) ? video.url : null
+    video.sourceType === 'url' && isSafeHttpUrl(video.url)
+      ? resolvePlayableMediaUrl(video.url)
+      : null
   );
   const [loadError, setLoadError] = useState(false);
 
-  // Resolve local IndexedDB video blob to an Object URL
+  // Resolve local IndexedDB video blob or STB uploaded media path / remote URL
   useEffect(() => {
     setLoadError(false);
     if (video.sourceType === 'url') {
       if (isSafeHttpUrl(video.url)) {
-        setResolvedSrc(video.url);
+        setResolvedSrc(resolvePlayableMediaUrl(video.url));
       } else {
         setResolvedSrc(null);
         setLoadError(true);
@@ -557,7 +560,7 @@ export const JumbotronShowcase: React.FC<JumbotronShowcaseProps> = ({
                 {currentSlide.quote.arabic && (
                   <p
                     dir="rtl"
-                    className="font-arabic text-2xl sm:text-3xl lg:text-5xl leading-[1.8] text-amber-200 drop-shadow-sm"
+                    className="font-arabic text-2xl sm:text-3xl lg:text-5xl leading-[1.8] text-amber-200 drop-shadow-sm break-words"
                   >
                     {currentSlide.quote.arabic}
                   </p>

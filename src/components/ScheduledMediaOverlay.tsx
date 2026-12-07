@@ -6,6 +6,7 @@ import {
   extractYoutubeEmbedUrl,
   getLocalMediaBlob,
   isSafeHttpUrl,
+  resolvePlayableMediaUrl,
 } from '../utils/videoStore';
 
 interface ScheduledMediaOverlayProps {
@@ -23,7 +24,9 @@ export const ScheduledMediaOverlay: React.FC<ScheduledMediaOverlayProps> = ({
 }) => {
   const mediaRef = useRef<HTMLVideoElement & HTMLAudioElement>(null);
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(
-    item.sourceType === 'url' && isSafeHttpUrl(item.url) ? item.url : null
+    item.sourceType === 'url' && isSafeHttpUrl(item.url)
+      ? resolvePlayableMediaUrl(item.url)
+      : null
   );
   const [muted, setMuted] = useState(item.volume === 0);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
@@ -31,7 +34,7 @@ export const ScheduledMediaOverlay: React.FC<ScheduledMediaOverlayProps> = ({
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [mediaDuration, setMediaDuration] = useState<number>(0);
 
-  // Resolve local IndexedDB media blob or remote URL
+  // Resolve local IndexedDB media blob, STB uploaded media path, or remote URL
   useEffect(() => {
     setErrorMessage(null);
     setAutoplayBlocked(false);
@@ -45,7 +48,7 @@ export const ScheduledMediaOverlay: React.FC<ScheduledMediaOverlayProps> = ({
 
     if (item.sourceType === 'url') {
       if (isSafeHttpUrl(item.url)) {
-        setResolvedSrc(item.url);
+        setResolvedSrc(resolvePlayableMediaUrl(item.url));
       } else {
         setResolvedSrc(null);
         setErrorMessage('Tautan media tidak valid.');

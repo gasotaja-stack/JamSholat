@@ -1,5 +1,9 @@
 import React, { useState } from 'react';
-import { UPLOAD_UPDATE_API_ENDPOINT, resolveStbApiUrl } from '../utils/configStorage';
+import {
+  UPLOAD_UPDATE_API_ENDPOINT,
+  buildAdminAuthHeaders,
+  resolveStbApiUrl,
+} from '../utils/configStorage';
 
 export function ManualUpdateUploader() {
   const [file, setFile] = useState<File | null>(null);
@@ -35,8 +39,15 @@ export function ManualUpdateUploader() {
     formData.append('file', file);
 
     try {
-      const response = await fetch(resolveStbApiUrl(UPLOAD_UPDATE_API_ENDPOINT), {
+      const uploadUrl = resolveStbApiUrl(UPLOAD_UPDATE_API_ENDPOINT);
+      if (!uploadUrl) {
+        setStatus('Masukkan alamat IP Wi-Fi STB terlebih dahulu di tab Remote & BLE untuk mengunggah update ZIP.');
+        setIsError(true);
+        return;
+      }
+      const response = await fetch(uploadUrl, {
         method: 'POST',
+        headers: buildAdminAuthHeaders(),
         body: formData,
       });
 

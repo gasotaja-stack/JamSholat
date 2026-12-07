@@ -3,6 +3,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Bluetooth,
+  BluetoothConnected,
   Check,
   Copy,
   Download,
@@ -11,6 +13,7 @@ import {
   GripVertical,
   Image as ImageIcon,
   Link2,
+  LogOut,
   Monitor,
   Moon,
   Pencil,
@@ -25,14 +28,18 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  Wifi,
   X,
 } from 'lucide-react';
 import {
   AccentColorId,
   ActivePhaseState,
   AdminBarMode,
+  ArabicFontId,
   CalcMethodId,
+  ClockFontId,
   ColorMode,
+  CustomThemeColors,
   DailyImamEntries,
   DayOfWeekKey,
   DisplaySizeOption,
@@ -43,19 +50,31 @@ import {
   JwsPhase,
   PrayerKey,
   PrayerTimeEntry,
+  PrayerTimeMode,
   ScheduledMediaItem,
   SlideTransitionId,
   SlideType,
   ThemeId,
+  UiFontId,
 } from '../types/jws';
 import {
   CALC_METHODS,
+  calculateAutomaticPrayerTimesForDate,
   calculatePrayerTimesForDate,
   computeActivePhase,
   gregorianToHijri,
 } from '../utils/prayerTimes';
 import { DEFAULT_CONFIG, DEFAULT_WALLPAPERS } from '../data/defaultConfig';
-import { ACCENT_PRESETS, LAYOUT_PRESETS, THEMES, isDaytimeForAutoMode } from '../utils/themes';
+import {
+  ACCENT_PRESETS,
+  ARABIC_FONT_PRESETS,
+  CLOCK_FONT_PRESETS,
+  CUSTOM_PALETTE_PRESETS,
+  LAYOUT_PRESETS,
+  THEMES,
+  UI_FONT_PRESETS,
+  isDaytimeForAutoMode,
+} from '../utils/themes';
 import {
   DEFAULT_SLIDE_DURATIONS,
   DEFAULT_SLIDE_ORDER,
@@ -65,15 +84,36 @@ import {
   normalizeSlideOrder,
 } from '../utils/slideBuilder';
 import { extractYoutubeEmbedUrl, isSafeHttpUrl } from '../utils/videoStore';
-import { normalizeConfig, postSettingsToApi } from '../utils/configStorage';
+import {
+  clearAdminSession,
+  fetchSettingsWithStatus,
+  fetchWifiMe,
+  loadSavedAdminSession,
+  loadSavedStbWifiHost,
+  logoutWifiAdmin,
+  normalizeConfig,
+  postSettingsToApi,
+  saveAdminPin,
+} from '../utils/configStorage';
+import { isValidBlePin } from '../utils/bleProtocol';
+import { AdminAccount, FULL_PERMISSIONS, ROLE_META } from '../types/accounts';
+import { AdminLoginScreen, StbSyncState } from './AdminLoginScreen';
+import { AccountManagerPanel } from './AccountManagerPanel';
 import { soundEngine } from '../utils/soundEngine';
 import { LocationSelector } from './LocationSelector';
 import { VideoSlideManager } from './VideoSlideManager';
 import { ScheduledMediaManager } from './ScheduledMediaManager';
 import { AppMiniPreview } from './AppMiniPreview';
+import { BleRemotePanel } from './BleRemotePanel';
+import {
+  AdminConnectionChannel,
+  BleConnectionState,
+  bleAdminSession,
+} from '../utils/bleAdmin';
 
 interface SettingsModalProps {
   mode?: 'modal' | 'page';
+  adminOnlyApp?: boolean;
   config: JwsConfig;
   now: Date;
   todayPrayers: PrayerTimeEntry[];
@@ -88,7 +128,16 @@ interface SettingsModalProps {
   onStopScheduledMedia: () => void;
 }
 
-type TabId = 'display' | 'location' | 'adzan' | 'content' | 'scheduled' | 'backup';
+type TabId =
+  | 'display'
+  | 'location'
+  | 'adzan'
+  | 'content'
+  | 'finance'
+  | 'scheduled'
+  | 'remote'
+  | 'accounts'
+  | 'backup';
 
 const PRAYER_LABELS: { key: PrayerKey; label: string }[] = [
   { key: 'imsak', label: 'Imsak' },
@@ -137,6 +186,7 @@ const DISPLAY_SIZE_OPTIONS: { id: DisplaySizeOption; label: string }[] = [
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   mode = 'modal',
+  adminOnlyApp = false,
   config: savedConfig,
   now,
   gregorianLabel,
@@ -149,7 +199,146 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [config, setDraftConfig] = useState<JwsConfig>(savedConfig);
   const [livePreviewMode, setLivePreviewMode] = useState(true);
-  const [activeTab, setActiveTab] = useState<TabId>('display');
+  const [activeTab, setActiveTab] = useState<TabId>(adminOnlyApp ? 'remote' : 'display');
+  const [wifiHost, setWifiHost] = useState<string>(() => loadSavedStbWifiHost());
+  const [activeChannel, setActiveChannel] = useState<AdminConnectionChannel>(() => {
+    if (bleAdminSession.getState().connected) return 'ble';
+    return loadSavedStbWifiHost() ? 'wifi' : 'ble';
+  });
+  const [currentUser, setCurrentUser] = useState<AdminAccount | null>(() => {
+    if (bleAdminSession.getState().authenticatedUser) {
+      return bleAdminSession.getState().authenticatedUser;
+    }
+    return null;
+  });
+  const [authRequired, setAuthRequired] = useState<boolean>(() => adminOnlyApp);
+  const [checkingSession, setCheckingSession] = useState<boolean>(() => adminOnlyApp);
+  const [stbSyncState, setStbSyncState] = useState<StbSyncState>('synced');
+  const [stbSyncError, setStbSyncError] = useState<string>('');
+  const [isPullingFromStb, setIsPullingFromStb] = useState(false);
+  const isPageMode = mode === 'page';
+
+  // Cek sesi login tersimpan (Wi-Fi token / BLE aktif) pada Jasma Admin APK maupun browser remote #/admin
+  // dan selalu tarik pengaturan terbaru dari STB -> HP saat terhubung
+  useEffect(() => {
+    if (!isPageMode) return;
+    let active = true;
+
+    if (adminOnlyApp) {
+      // Jika sudah terhubung BLE dengan user terautentikasi, langsung masuk & tarik pengaturan STB
+      const bleUser = bleAdminSession.getState().authenticatedUser;
+      if (bleAdminSession.getState().connected && bleUser) {
+        setCurrentUser(bleUser);
+        setAuthRequired(false);
+        setCheckingSession(false);
+        setStbSyncState('syncing');
+        bleAdminSession
+          .pullConfigFromStb()
+          .then((pulled) => {
+            if (!active) return;
+            setDraftConfig(pulled);
+            onUpdate(pulled);
+            setStbSyncState('synced');
+            setStbSyncError('');
+          })
+          .catch((err) => {
+            if (!active) return;
+            setStbSyncState('failed');
+            setStbSyncError(
+              err instanceof Error ? err.message : 'Gagal menarik pengaturan terkini dari STB via BLE.'
+            );
+          });
+        return () => {
+          active = false;
+        };
+      }
+
+      const saved = loadSavedAdminSession();
+      if (saved?.via === 'wifi' && saved.token && loadSavedStbWifiHost()) {
+        fetchWifiMe(undefined, 6000).then(async (me) => {
+          if (!active) return;
+          if (me.user) {
+            setCurrentUser(me.user);
+            setActiveChannel('wifi');
+            setAuthRequired(false);
+            setStbSyncState('syncing');
+            const fetched = await fetchSettingsWithStatus(15000);
+            if (!active) return;
+            if (fetched.config) {
+              setDraftConfig(fetched.config);
+              onUpdate(fetched.config);
+              setStbSyncState('synced');
+              setStbSyncError('');
+            } else if (fetched.ok && fetched.empty) {
+              setDraftConfig(DEFAULT_CONFIG);
+              onUpdate(DEFAULT_CONFIG);
+              setStbSyncState('stb-empty');
+              setStbSyncError('');
+            } else {
+              setStbSyncState('failed');
+              setStbSyncError(fetched.error || 'Gagal menarik pengaturan terkini dari STB.');
+            }
+          } else {
+            clearAdminSession();
+            setCurrentUser(null);
+            setAuthRequired(true);
+          }
+          setCheckingSession(false);
+        });
+      } else {
+        setAuthRequired(true);
+        setCheckingSession(false);
+      }
+      return () => {
+        active = false;
+      };
+    }
+
+    // Mode browser remote (#/admin dibuka lewat http://<IP-STB>:8080/#/admin)
+    fetchWifiMe(undefined, 6000).then(async (me) => {
+      if (!active) return;
+      if (me.unauthorized) {
+        setCurrentUser(null);
+        setAuthRequired(true);
+      } else if (me.user) {
+        setCurrentUser(me.user);
+        setAuthRequired(false);
+        setStbSyncState('syncing');
+        const fetched = await fetchSettingsWithStatus(15000);
+        if (!active) return;
+        if (fetched.config) {
+          setDraftConfig(fetched.config);
+          onUpdate(fetched.config);
+          setStbSyncState('synced');
+          setStbSyncError('');
+        } else if (fetched.ok && fetched.empty) {
+          setDraftConfig(DEFAULT_CONFIG);
+          onUpdate(DEFAULT_CONFIG);
+          setStbSyncState('stb-empty');
+          setStbSyncError('');
+        } else {
+          setStbSyncState('failed');
+          setStbSyncError(fetched.error || 'Gagal menarik pengaturan terkini dari STB.');
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPageMode, adminOnlyApp]);
+
+  const handleLogout = async () => {
+    await logoutWifiAdmin();
+    if (bleAdminSession.getState().connected) {
+      await bleAdminSession.disconnect();
+    }
+    setCurrentUser(null);
+    setAuthRequired(true);
+    setStbSyncState('synced');
+    setStbSyncError('');
+    setStatusMessage('');
+  };
   const [selectedImamDay, setSelectedImamDay] = useState<DayOfWeekKey>(
     () => String(new Date().getDay()) as DayOfWeekKey
   );
@@ -161,12 +350,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newWallpaperUrl, setNewWallpaperUrl] = useState('');
   const [editingWallpaperIdx, setEditingWallpaperIdx] = useState<number | null>(null);
   const [editWallpaperUrl, setEditWallpaperUrl] = useState('');
+  const [bleState, setBleState] = useState<BleConnectionState>(() => bleAdminSession.getState());
+
+  useEffect(() => {
+    return bleAdminSession.subscribe(setBleState);
+  }, []);
 
   const importInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const replaceWallpaperInputRef = useRef<HTMLInputElement>(null);
-  const isPageMode = mode === 'page';
 
   const hasUnsavedChanges = useMemo(
     () => JSON.stringify(config) !== JSON.stringify(savedConfig),
@@ -183,11 +376,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Recalculate prayer times offline via `adhan` for the live draft coordinates/method
   const dateKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
-  const { draftPrayers, draftTomorrowPrayers, draftHijriInfo } = useMemo(() => {
+  const { draftPrayers, draftAutomaticPrayers, draftTomorrowPrayers, draftHijriInfo } = useMemo(() => {
     const baseToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const baseTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     return {
       draftPrayers: calculatePrayerTimesForDate(baseToday, config),
+      draftAutomaticPrayers: calculateAutomaticPrayerTimesForDate(baseToday, config),
       draftTomorrowPrayers: calculatePrayerTimesForDate(baseTomorrow, config),
       draftHijriInfo: gregorianToHijri(baseToday, config.hijriOffset),
     };
@@ -202,6 +396,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     config.hijriOffset,
     config.dhuhaMode,
     config.dhuhaManualTime,
+    config.prayerTimeModes,
+    config.prayerManualTimes,
   ]);
 
   const draftPhaseState = useMemo(
@@ -295,24 +491,127 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handlePullFromStb = async () => {
+    if (isPullingFromStb) return;
+    setIsPullingFromStb(true);
+    setStbSyncState('syncing');
+    setStbSyncError('');
+    try {
+      if (activeChannel === 'ble' && bleState.connected && bleState.authenticated) {
+        const pulled = await bleAdminSession.pullConfigFromStb();
+        setDraftConfig(pulled);
+        onUpdate(pulled);
+        setStbSyncState('synced');
+        setStatusMessage('Pengaturan terbaru dari STB berhasil disinkronkan ke HP via Bluetooth BLE.');
+        return;
+      }
+
+      const fetched = await fetchSettingsWithStatus(15000);
+      if (fetched.unauthorized) {
+        setStbSyncState('failed');
+        setStbSyncError(fetched.error || 'Sesi berakhir. Silakan login kembali.');
+        setAuthRequired(true);
+        return;
+      }
+      if (fetched.config) {
+        setDraftConfig(fetched.config);
+        onUpdate(fetched.config);
+        setStbSyncState('synced');
+        setStatusMessage('Pengaturan terbaru dari STB berhasil disinkronkan ke HP via Wi-Fi.');
+      } else if (fetched.ok && fetched.empty) {
+        setDraftConfig(DEFAULT_CONFIG);
+        onUpdate(DEFAULT_CONFIG);
+        setStbSyncState('stb-empty');
+        setStatusMessage('STB masih menggunakan pengaturan awal (belum pernah diubah).');
+      } else {
+        const errMsg = fetched.error || 'Gagal menarik pengaturan dari STB.';
+        setStbSyncState('failed');
+        setStbSyncError(errMsg);
+        setStatusMessage(errMsg);
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Gagal menarik pengaturan dari STB.';
+      setStbSyncState('failed');
+      setStbSyncError(errMsg);
+      setStatusMessage(errMsg);
+    } finally {
+      setIsPullingFromStb(false);
+    }
+  };
+
   const handleSave = async () => {
     if (isSaving) return;
+
+    // Cegah menimpa pengaturan STB dengan pengaturan default jika sinkronisasi awal STB -> HP gagal
+    if (isPageMode && stbSyncState === 'failed') {
+      setStatusMessage(
+        'Pengaturan dari STB belum tersinkron ke HP. Klik "Tarik STB" terlebih dahulu agar pengaturan di TV tidak tertimpa pengaturan default.'
+      );
+      return;
+    }
+
     setIsSaving(true);
     // Always save immediately to localStorage & cross-tab sync
     onUpdate(config);
 
-    // Also persist to backend/STB server via POST /api/settings
-    const apiResult = await postSettingsToApi(config);
+    // Dual-mode remote persistence mengikuti jalur koneksi yang dipilih admin:
+    // 1) Jika jalur BLE aktif & terhubung, kirim lewat Bluetooth BLE
+    if (activeChannel === 'ble' && bleState.connected && bleState.authenticated) {
+      try {
+        await bleAdminSession.pushConfigToStb(config);
+        if (isValidBlePin(config.bleAdminPin)) {
+          saveAdminPin(config.bleAdminPin);
+        }
+        setStbSyncState('synced');
+        setStbSyncError('');
+        setIsSaving(false);
+        setStatusMessage(
+          `Pengaturan berhasil disimpan & dikirim ke "${bleState.deviceName || 'JASMA-STB'}" via Bluetooth BLE.`
+        );
+        if (!isPageMode) {
+          onClose();
+        }
+      } catch (err) {
+        setIsSaving(false);
+        setStatusMessage(
+          `Tersimpan lokal, namun gagal mengirim via BLE: ${
+            err instanceof Error ? err.message : 'kesalahan koneksi Bluetooth.'
+          }`
+        );
+      }
+      return;
+    }
+
+    // 2) Jalur Wi-Fi / LAN / Wi-Fi Direct (POST /api/settings)
+    const apiResult = await postSettingsToApi(config, 15000);
     setIsSaving(false);
+
+    if (apiResult.ok && isValidBlePin(config.bleAdminPin)) {
+      saveAdminPin(config.bleAdminPin);
+    }
 
     if (isPageMode) {
       if (apiResult.ok) {
+        setStbSyncState('synced');
+        setStbSyncError('');
         setStatusMessage(
-          'Pengaturan berhasil disimpan ke server (/api/settings) dan localStorage.'
+          wifiHost
+            ? `Pengaturan berhasil disimpan ke STB Wi-Fi (${wifiHost.replace(/^https?:\/\//, '')}) dan HP.`
+            : 'Pengaturan berhasil disimpan ke server Wi-Fi (/api/settings) dan localStorage.'
+        );
+      } else if (apiResult.unauthorized) {
+        setStatusMessage(
+          apiResult.error ||
+            'Sesi login berakhir atau akun ditolak oleh STB. Silakan login kembali.'
+        );
+        setAuthRequired(true);
+      } else if (adminOnlyApp && !wifiHost) {
+        setStatusMessage(
+          'Tersimpan sementara di HP. Hubungkan Bluetooth BLE atau masukkan IP Wi-Fi STB di tab Koneksi & Remote lalu klik Simpan untuk mengirim ke STB.'
         );
       } else {
         setStatusMessage(
-          'Pengaturan tersimpan di localStorage (server /api/settings belum merespons saat ini).'
+          'Pengaturan tersimpan di localStorage (server Wi-Fi belum merespons — atau hubungkan Bluetooth BLE di tab Koneksi & Remote).'
         );
       }
     } else {
@@ -475,14 +774,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     e.target.value = '';
   };
 
-  const tabs: { id: TabId; label: string }[] = [
-    { id: 'display', label: 'Tampilan' },
-    { id: 'location', label: 'Lokasi & Jadwal' },
-    { id: 'adzan', label: 'Adzan & Iqomah' },
-    { id: 'content', label: 'Konten & Slide' },
-    { id: 'scheduled', label: 'Media Terjadwal' },
-    { id: 'backup', label: 'Backup Data' },
-  ];
+  const effectivePerms = currentUser ? currentUser.permissions : FULL_PERMISSIONS;
+
+  const tabs: { id: TabId; label: string }[] = useMemo(() => {
+    const list: { id: TabId; label: string }[] = [];
+    if (effectivePerms.display) list.push({ id: 'display', label: 'Tampilan' });
+    if (effectivePerms.location) list.push({ id: 'location', label: 'Lokasi & Jadwal' });
+    if (effectivePerms.adzan) list.push({ id: 'adzan', label: 'Adzan & Iqomah' });
+    if (effectivePerms.content) list.push({ id: 'content', label: 'Konten & Slide' });
+    if (effectivePerms.finance && !effectivePerms.content) {
+      list.push({ id: 'finance', label: 'Kas Masjid' });
+    }
+    if (effectivePerms.scheduled) list.push({ id: 'scheduled', label: 'Media Terjadwal' });
+    if (effectivePerms.remote) list.push({ id: 'remote', label: 'Koneksi & Remote' });
+    if (effectivePerms.accounts) list.push({ id: 'accounts', label: 'Akun' });
+    if (effectivePerms.backup) list.push({ id: 'backup', label: 'Backup Data' });
+    return list;
+  }, [effectivePerms]);
+
+  useEffect(() => {
+    if (tabs.length > 0 && !tabs.some((t) => t.id === activeTab)) {
+      setActiveTab(tabs[0].id);
+    }
+  }, [tabs, activeTab]);
 
   const handlePlayNowFromSettings = async (item: ScheduledMediaItem) => {
     if (isPageMode) {
@@ -497,6 +811,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       };
       setDraftConfig(nextConfig);
       onUpdate(nextConfig);
+      if (activeChannel === 'ble' && bleState.connected && bleState.authenticated) {
+        try {
+          await bleAdminSession.pushConfigToStb(nextConfig);
+          setStatusMessage(
+            `Perintah "Putar Sekarang" untuk "${item.title}" terkirim ke STB via Bluetooth BLE.`
+          );
+        } catch (err) {
+          setStatusMessage(
+            `Gagal mengirim perintah "Putar Sekarang" via BLE: ${
+              err instanceof Error ? err.message : 'kesalahan BLE.'
+            }`
+          );
+        }
+        return;
+      }
       const apiResult = await postSettingsToApi(nextConfig);
       setStatusMessage(
         apiResult.ok
@@ -526,6 +855,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       };
       setDraftConfig((prev) => ({ ...prev, remotePlayCommand: stopCmd }));
       onUpdate(nextSavedConfig);
+      if (activeChannel === 'ble' && bleState.connected && bleState.authenticated) {
+        try {
+          await bleAdminSession.pushConfigToStb(nextSavedConfig);
+          setStatusMessage('Perintah "Berhenti Putar Media" telah dikirim ke STB via Bluetooth BLE.');
+        } catch (err) {
+          setStatusMessage(
+            `Gagal mengirim perintah stop via BLE: ${
+              err instanceof Error ? err.message : 'kesalahan BLE.'
+            }`
+          );
+        }
+        return;
+      }
       const apiResult = await postSettingsToApi(nextSavedConfig);
       setStatusMessage(
         apiResult.ok
@@ -557,7 +899,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   : 'Sesuaikan tampilan, tema warna, dan jadwal sholat'}
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setLivePreviewMode((prev) => !prev)}
@@ -590,8 +932,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Navigation Tabs (Modal Mode) */}
-          <div className="flex items-center gap-1 px-6 py-2.5 border-b border-emerald-900/50 bg-[#091411] overflow-x-auto">
+          {/* Navigation Tabs (Modal Mode — auto-responsive wrap, tanpa scroll samping) */}
+          <div className="flex flex-wrap items-center gap-1.5 px-4 sm:px-6 py-2.5 border-b border-emerald-900/50 bg-[#091411]">
             {tabs.map((t) => (
               <button
                 key={t.id}
@@ -600,7 +942,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   setActiveTab(t.id);
                   setStatusMessage('');
                 }}
-                className={`px-3.5 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${activeTab === t.id
+                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${activeTab === t.id
                   ? 'bg-emerald-800/80 text-white'
                   : 'text-stone-400 hover:text-stone-100 hover:bg-white/5'
                   }`}
@@ -612,8 +954,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </>
       )}
 
+      {/* Sync Failed Protection Banner (Page Mode) */}
+      {isPageMode && stbSyncState === 'failed' && (
+        <div className="px-5 sm:px-6 py-2.5 bg-rose-950/70 border-b border-rose-700/60 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-100">
+          <span>
+            <strong>Pengaturan STB belum tersinkron:</strong>{' '}
+            {stbSyncError || 'Gagal menarik data terbaru dari STB.'} Tarik pengaturan STB dulu agar setelan di TV tidak tertimpa default.
+          </span>
+          <button
+            type="button"
+            onClick={handlePullFromStb}
+            disabled={isPullingFromStb}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white font-semibold cursor-pointer shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {isPullingFromStb ? 'Menarik...' : 'Tarik Pengaturan STB'}
+          </button>
+        </div>
+      )}
+
       {/* Unsaved Draft Bar (Page Mode) */}
-      {isPageMode && hasUnsavedChanges && (
+      {isPageMode && hasUnsavedChanges && stbSyncState !== 'failed' && (
         <div className="px-5 sm:px-6 py-2.5 bg-amber-950/60 border-b border-amber-700/50 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
           <span>Ada perubahan belum disimpan — lihat pratinjau di samping lalu klik Simpan.</span>
           <div className="flex items-center gap-2 shrink-0">
@@ -636,14 +997,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
       )}
 
+      {/* BLE Active Transfer Progress Strip */}
+      {bleState.transferProgress && (
+        <div className="px-6 py-2.5 bg-sky-950/90 border-b border-sky-700/60 space-y-1.5">
+          <div className="flex items-center justify-between text-xs text-sky-200">
+            <span className="flex items-center gap-1.5">
+              <BluetoothConnected className="w-3.5 h-3.5 text-sky-400" />
+              {bleState.transferProgress.label}
+            </span>
+            <span className="tabular-clock font-semibold">
+              {bleState.transferProgress.percent}%
+            </span>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
+            <div
+              className="h-full bg-sky-400 transition-all duration-150"
+              style={{ width: `${bleState.transferProgress.percent}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Status Toast Strip */}
       {statusMessage && (
-        <div className="px-6 py-2.5 bg-emerald-950/90 border-b border-emerald-800/70 flex items-center justify-between text-xs text-emerald-200">
-          <span>{statusMessage}</span>
+        <div className="px-4 sm:px-6 py-2.5 bg-emerald-950/90 border-b border-emerald-800/70 flex items-center justify-between gap-2 text-xs text-emerald-200">
+          <span className="min-w-0 break-words">{statusMessage}</span>
           <button
             type="button"
             onClick={() => setStatusMessage('')}
-            className="text-emerald-300 hover:text-white cursor-pointer"
+            className="text-emerald-300 hover:text-white cursor-pointer shrink-0"
             aria-label="Tutup pesan"
           >
             <X className="w-3.5 h-3.5" />
@@ -652,7 +1034,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       )}
 
       {/* Tab Body */}
-      <div className="flex-1 overflow-y-auto jws-scroll p-5 sm:p-6 space-y-8">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden jws-scroll p-4 sm:p-6 space-y-8">
         {/* TAB 1: TAMPILAN & IDENTITAS */}
         {activeTab === 'display' && (
           <>
@@ -964,7 +1346,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="space-y-2 pt-1">
                 <p className="text-xs font-medium text-stone-300">
-                  Warna Aksen (Jam Utama, Hitung Mundur & Jadwal Aktif)
+                  Warna Aksen (Jam Utama, Hitung Mundur &amp; Jadwal Aktif)
                 </p>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   {ACCENT_PRESETS.map((preset) => {
@@ -983,6 +1365,349 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className={`w-4 h-4 rounded-sm border border-white/25 shrink-0 ${preset.swatchClass}`}
                         />
                         <span className="text-xs font-medium truncate">{preset.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Kustomisasi Warna Menyeluruh (Laman Utama, Running Text, Adzan & Iqomah) */}
+              <div className="p-4 rounded-xl bg-[#07110E] border border-emerald-800/60 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs sm:text-sm font-semibold text-amber-300">
+                      Kustomisasi Warna Menyeluruh (Laman Utama, Adzan &amp; Iqomah)
+                    </p>
+                    <p className="text-[11px] text-stone-400 mt-0.5">
+                      Atur warna dasar, panel jadwal, warna huruf, running text, serta tampilan khusus laman Adzan, Iqomah &amp; Sholat.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-stone-100 cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(config.customColors?.enabled)}
+                      onChange={(e) =>
+                        patch({
+                          customColors: {
+                            ...(config.customColors || DEFAULT_CONFIG.customColors),
+                            enabled: e.target.checked,
+                          },
+                        })
+                      }
+                      className="w-4 h-4 rounded accent-amber-400 cursor-pointer"
+                    />
+                    Aktifkan Warna Kustom
+                  </label>
+                </div>
+
+                {/* Preset Palet Warna Cepat */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-stone-400">
+                      Preset Palet Cepat (klik untuk langsung menerapkan):
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patch({
+                          customColors: { ...DEFAULT_CONFIG.customColors, enabled: false },
+                        })
+                      }
+                      className="text-[11px] text-stone-400 hover:text-amber-300 underline cursor-pointer"
+                    >
+                      Reset ke Bawaan Tema
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CUSTOM_PALETTE_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          patch({
+                            customColors: { ...preset.colors, enabled: true },
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0B1714] hover:bg-white/10 border border-emerald-900/70 text-[11px] font-medium text-stone-200 cursor-pointer"
+                      >
+                        <span
+                          className="w-3.5 h-3.5 rounded-full border border-white/30 shrink-0"
+                          style={{ backgroundColor: preset.colors.bgColor }}
+                        />
+                        <span
+                          className="w-3.5 h-3.5 rounded-full border border-white/30 -ml-2 shrink-0"
+                          style={{ backgroundColor: preset.colors.accentColor }}
+                        />
+                        <span>{preset.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Color Pickers — Laman Utama & Running Text */}
+                <div className="space-y-2.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300/90">
+                    Warna Laman Utama &amp; Running Text
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {(
+                      [
+                        { key: 'bgColor', label: 'Warna Dasar Layar' },
+                        { key: 'surfaceColor', label: 'Warna Header & Panel Jadwal' },
+                        { key: 'textColor', label: 'Warna Huruf Utama' },
+                        { key: 'mutedTextColor', label: 'Warna Huruf Sekunder / Tanggal' },
+                        { key: 'accentColor', label: 'Warna Jam & Sorotan Aktif' },
+                        { key: 'marqueeBgColor', label: 'Warna Dasar Running Text' },
+                        { key: 'marqueeTextColor', label: 'Warna Huruf Running Text' },
+                      ] as { key: keyof Omit<CustomThemeColors, 'enabled'>; label: string }[]
+                    ).map((item) => {
+                      const val =
+                        config.customColors?.[item.key] || DEFAULT_CONFIG.customColors[item.key];
+                      return (
+                        <label
+                          key={item.key}
+                          className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg bg-[#0B1714] border border-emerald-900/60"
+                        >
+                          <span className="text-xs text-stone-200 truncate">{item.label}</span>
+                          <span className="flex items-center gap-2 shrink-0">
+                            <span className="tabular-clock text-[11px] text-stone-400 uppercase">
+                              {val}
+                            </span>
+                            <input
+                              type="color"
+                              value={val}
+                              onChange={(e) =>
+                                patch({
+                                  customColors: {
+                                    ...(config.customColors || DEFAULT_CONFIG.customColors),
+                                    enabled: true,
+                                    [item.key]: e.target.value,
+                                  },
+                                })
+                              }
+                              className="w-7 h-7 rounded cursor-pointer border border-white/25 bg-transparent p-0"
+                            />
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Color Pickers — Laman Adzan, Iqomah & Sholat */}
+                <div className="space-y-2.5 pt-2 border-t border-emerald-900/50">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-300/90">
+                    Warna Laman Adzan, Iqomah &amp; Sholat / Khutbah
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {(
+                      [
+                        { key: 'phaseBgColor', label: 'Latar Adzan / Iqomah' },
+                        { key: 'phaseTextColor', label: 'Huruf Adzan / Iqomah' },
+                        { key: 'phaseAccentColor', label: 'Aksen & Hitung Mundur' },
+                      ] as { key: keyof Omit<CustomThemeColors, 'enabled'>; label: string }[]
+                    ).map((item) => {
+                      const val =
+                        config.customColors?.[item.key] || DEFAULT_CONFIG.customColors[item.key];
+                      return (
+                        <label
+                          key={item.key}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#0B1714] border border-emerald-900/60"
+                        >
+                          <span className="text-xs text-stone-200 truncate">{item.label}</span>
+                          <input
+                            type="color"
+                            value={val}
+                            onChange={(e) =>
+                              patch({
+                                customColors: {
+                                  ...(config.customColors || DEFAULT_CONFIG.customColors),
+                                  enabled: true,
+                                  [item.key]: e.target.value,
+                                },
+                              })
+                            }
+                            className="w-7 h-7 rounded cursor-pointer border border-white/25 bg-transparent p-0 shrink-0"
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  {/* Mini Preview Laman Adzan / Iqomah */}
+                  <div
+                    className="p-3.5 rounded-lg border border-white/15 text-center space-y-1"
+                    style={{
+                      backgroundColor: config.customColors?.enabled
+                        ? config.customColors.phaseBgColor
+                        : '#061814',
+                      color: config.customColors?.enabled
+                        ? config.customColors.phaseTextColor
+                        : '#FFFFFF',
+                      fontFamily:
+                        UI_FONT_PRESETS.find((f) => f.id === config.uiFont)?.cssFamily ||
+                        UI_FONT_PRESETS[0].cssFamily,
+                    }}
+                  >
+                    <p
+                      className="text-xs font-medium opacity-85"
+                      style={{
+                        color: config.customColors?.enabled
+                          ? config.customColors.phaseAccentColor
+                          : '#FCD34D',
+                      }}
+                    >
+                      Pratinjau Laman Adzan &amp; Iqomah · {config.mosqueName}
+                    </p>
+                    <p
+                      dir="rtl"
+                      className="text-lg leading-relaxed"
+                      style={{
+                        fontFamily:
+                          ARABIC_FONT_PRESETS.find((f) => f.id === config.arabicFont)?.cssFamily ||
+                          ARABIC_FONT_PRESETS[0].cssFamily,
+                        color: config.customColors?.enabled
+                          ? config.customColors.phaseAccentColor
+                          : '#FDE68A',
+                      }}
+                    >
+                      حَيَّ عَلَى الصَّلَاةِ · حَيَّ عَلَى الْفَلَاحِ
+                    </p>
+                    <p className="text-sm font-bold">Menuju Iqomah Maghrib</p>
+                    <p
+                      className="text-2xl font-bold tracking-tight"
+                      style={{
+                        fontFamily:
+                          CLOCK_FONT_PRESETS.find((f) => f.id === config.clockFont)?.cssFamily ||
+                          CLOCK_FONT_PRESETS[0].cssFamily,
+                        color: config.customColors?.enabled
+                          ? config.customColors.phaseAccentColor
+                          : '#FCD34D',
+                      }}
+                    >
+                      06:45
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <hr className="border-emerald-900/40" />
+
+            {/* JENIS HURUF (TIPOGRAFI MENYELURUH) */}
+            <section className="space-y-4">
+              <div>
+                <h3 className="text-sm font-semibold text-amber-300">
+                  Jenis Huruf (Tipografi Keseluruhan)
+                </h3>
+                <p className="text-xs text-stone-400 mt-1">
+                  Pilih tipe huruf untuk teks utama, jam digital &amp; hitung mundur, serta tulisan Arab di laman utama maupun laman Adzan &amp; Iqomah.
+                </p>
+              </div>
+
+              {/* 1. Huruf Utama */}
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-stone-300">
+                  Huruf Utama (Nama Masjid, Jadwal, Slide, Running Text, Adzan/Iqomah)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {UI_FONT_PRESETS.map((f) => {
+                    const active = (config.uiFont || 'jakarta') === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => patch({ uiFont: f.id as UiFontId })}
+                        className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-emerald-900/45 border-amber-400/80 text-white'
+                            : 'bg-[#07110E] border-emerald-900/60 text-stone-300 hover:border-emerald-700'
+                        }`}
+                      >
+                        <p
+                          className="text-sm font-semibold text-white truncate"
+                          style={{ fontFamily: f.cssFamily }}
+                        >
+                          {f.label}
+                        </p>
+                        <p className="text-[11px] text-stone-400 mt-0.5 leading-snug">
+                          {f.description}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 2. Huruf Jam Digital & Hitung Mundur */}
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-stone-300">
+                  Huruf Jam Digital, Waktu Sholat &amp; Hitung Mundur Iqomah
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {CLOCK_FONT_PRESETS.map((f) => {
+                    const active = (config.clockFont || 'mono') === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => patch({ clockFont: f.id as ClockFontId })}
+                        className={`p-3 rounded-lg border text-left transition-colors cursor-pointer flex items-center justify-between gap-3 ${
+                          active
+                            ? 'bg-emerald-900/45 border-amber-400/80 text-white'
+                            : 'bg-[#07110E] border-emerald-900/60 text-stone-300 hover:border-emerald-700'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white truncate">{f.label}</p>
+                          <p className="text-[11px] text-stone-400 truncate mt-0.5">
+                            {f.description}
+                          </p>
+                        </div>
+                        <span
+                          className="text-base font-bold text-amber-300 shrink-0"
+                          style={{ fontFamily: f.cssFamily }}
+                        >
+                          12:34
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3. Huruf Arab */}
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-stone-300">
+                  Huruf Arab (Ayat Al-Quran, Hadits &amp; Panggilan Adzan)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {ARABIC_FONT_PRESETS.map((f) => {
+                    const active = (config.arabicFont || 'amiri') === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => patch({ arabicFont: f.id as ArabicFontId })}
+                        className={`p-3 rounded-lg border text-left transition-colors cursor-pointer flex items-center justify-between gap-3 ${
+                          active
+                            ? 'bg-emerald-900/45 border-amber-400/80 text-white'
+                            : 'bg-[#07110E] border-emerald-900/60 text-stone-300 hover:border-emerald-700'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white truncate">{f.label}</p>
+                          <p className="text-[11px] text-stone-400 truncate mt-0.5">
+                            {f.description}
+                          </p>
+                        </div>
+                        <span
+                          dir="rtl"
+                          className="text-lg text-amber-200 shrink-0"
+                          style={{ fontFamily: f.cssFamily }}
+                        >
+                          بِسْمِ اللّٰهِ
+                        </span>
                       </button>
                     );
                   })}
@@ -1286,123 +2011,206 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <hr className="border-emerald-900/40" />
 
-            {/* Pengaturan Waktu Sholat Dhuha: Otomatis vs Manual (Jam & Menit) */}
+            {/* Pengaturan Waktu Sholat Seluruh Waktu: Otomatis vs Manual (Ketentuan Batas Minimal) */}
             <section className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-amber-300">
-                    Waktu Sholat Dhuha (Otomatis / Manual)
+                    Waktu Sholat Manual &amp; Otomatis (Seluruh Waktu)
                   </h3>
-                  <p className="text-xs text-stone-400 mt-0.5">
-                    Pilih mengikuti jadwal astronomis (Syuruq + 20 menit) atau tentukan jam dan menit khusus secara manual.
+                  <p className="text-xs text-stone-400 mt-0.5 leading-relaxed">
+                    Pilih <strong>Otomatis</strong> (jadwal astronomis) atau <strong>Manual</strong> per waktu sholat.
                   </p>
                 </div>
-                <span className="text-xs px-2.5 py-1 rounded-md bg-emerald-950/80 border border-emerald-800/60 text-emerald-200 tabular-clock font-semibold">
-                  Dhuha Hari Ini: {draftPrayers.find((p) => p.key === 'dhuha')?.formatted || '--:--'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
                   type="button"
-                  onClick={() => patch({ dhuhaMode: 'auto' })}
-                  className={`p-3.5 rounded-lg border text-left transition-colors cursor-pointer ${(config.dhuhaMode || 'auto') === 'auto'
-                    ? 'bg-emerald-900/40 border-amber-400/80'
-                    : 'bg-[#07110E] border-emerald-900/60 hover:border-emerald-700'
-                    }`}
+                  onClick={() =>
+                    patch({
+                      dhuhaMode: 'auto',
+                      prayerTimeModes: { ...DEFAULT_CONFIG.prayerTimeModes },
+                    })
+                  }
+                  className="text-xs text-emerald-300 hover:text-white cursor-pointer shrink-0"
                 >
-                  <p className="text-sm font-semibold text-white">Sesuai Jadwal (Otomatis)</p>
-                  <p className="text-xs text-stone-400 mt-1">
-                    Dihitung otomatis 20 menit setelah Syuruq ditambah koreksi menit ihtiyat.
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => patch({ dhuhaMode: 'manual' })}
-                  className={`p-3.5 rounded-lg border text-left transition-colors cursor-pointer ${config.dhuhaMode === 'manual'
-                    ? 'bg-emerald-900/40 border-amber-400/80'
-                    : 'bg-[#07110E] border-emerald-900/60 hover:border-emerald-700'
-                    }`}
-                >
-                  <p className="text-sm font-semibold text-white">Waktu Manual (Jam & Menit)</p>
-                  <p className="text-xs text-stone-400 mt-1">
-                    Tetapkan jam dan menit tetap untuk pelaksanaan sholat Dhuha berjamaah (misal 07:00).
-                  </p>
+                  Semua Otomatis
                 </button>
               </div>
 
-              {config.dhuhaMode === 'manual' && (() => {
-                const [rawH = '07', rawM = '00'] = (config.dhuhaManualTime || '07:00').split(':');
-                const dhuhaHour = Math.max(0, Math.min(23, Number(rawH) || 0));
-                const dhuhaMinute = Math.max(0, Math.min(59, Number(rawM) || 0));
-                const updateManualDhuha = (nextH: number, nextM: number) => {
-                  const hh = String(Math.max(0, Math.min(23, nextH))).padStart(2, '0');
-                  const mm = String(Math.max(0, Math.min(59, nextM))).padStart(2, '0');
-                  patch({ dhuhaManualTime: `${hh}:${mm}` });
-                };
-                return (
-                  <div className="p-4 rounded-xl bg-[#07110E] border border-emerald-900/60 space-y-3">
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
-                      <label className="block space-y-1">
-                        <span className="text-xs text-stone-300">Jam (00–23)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={23}
-                          value={dhuhaHour}
-                          onChange={(e) =>
-                            updateManualDhuha(Number(e.target.value) || 0, dhuhaMinute)
-                          }
-                          className="w-full px-3 py-2 rounded-lg bg-[#0B1714] border border-emerald-900/70 text-sm tabular-clock text-white text-center focus:outline-none focus:border-amber-400"
-                        />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-xs text-stone-300">Menit (00–59)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={59}
-                          value={dhuhaMinute}
-                          onChange={(e) =>
-                            updateManualDhuha(dhuhaHour, Number(e.target.value) || 0)
-                          }
-                          className="w-full px-3 py-2 rounded-lg bg-[#0B1714] border border-emerald-900/70 text-sm tabular-clock text-white text-center focus:outline-none focus:border-amber-400"
-                        />
-                      </label>
-                      <label className="block space-y-1 col-span-2">
-                        <span className="text-xs text-stone-300">Atau Pilih Langsung (HH:MM)</span>
-                        <input
-                          type="time"
-                          value={config.dhuhaManualTime || '07:00'}
-                          onChange={(e) => {
-                            if (/^([01]?\d|2[0-3]):[0-5]\d$/.test(e.target.value)) {
-                              patch({ dhuhaManualTime: e.target.value });
-                            }
-                          }}
-                          className="w-full px-3 py-2 rounded-lg bg-[#0B1714] border border-emerald-900/70 text-sm tabular-clock text-white focus:outline-none focus:border-amber-400"
-                        />
-                      </label>
-                    </div>
+              <div className="p-3 rounded-lg bg-emerald-950/45 border border-emerald-800/55 text-xs text-stone-300 leading-relaxed">
+                <strong className="text-amber-300">Ketentuan Mode Manual:</strong> Jika{' '}
+                <span className="text-white font-medium">waktu sholat sebenarnya &lt; waktu manual</span>,
+                maka yang tampil adalah <span className="text-amber-200 font-medium">waktu manual</span>.
+                Namun jika{' '}
+                <span className="text-white font-medium">waktu sholat sebenarnya &gt; waktu manual</span>,
+                maka yang tampil adalah{' '}
+                <span className="text-emerald-300 font-medium">waktu sholat sebenarnya</span>.
+              </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                      <span className="text-stone-400 mr-1">Pilihan cepat:</span>
-                      {['06:30', '07:00', '07:15', '07:30', '08:00'].map((presetTime) => (
-                        <button
-                          key={presetTime}
-                          type="button"
-                          onClick={() => patch({ dhuhaManualTime: presetTime })}
-                          className={`px-2.5 py-1 rounded-md border tabular-clock transition-colors cursor-pointer ${config.dhuhaManualTime === presetTime
-                            ? 'bg-emerald-800 border-amber-400/80 text-white font-semibold'
-                            : 'bg-white/5 border-white/10 text-stone-300 hover:bg-white/10'
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {PRAYER_LABELS.map((item) => {
+                  const key = item.key;
+                  const mode: PrayerTimeMode =
+                    config.prayerTimeModes?.[key] ??
+                    (key === 'dhuha' ? config.dhuhaMode : 'auto') ??
+                    'auto';
+                  const manualTime =
+                    config.prayerManualTimes?.[key] ??
+                    (key === 'dhuha'
+                      ? config.dhuhaManualTime
+                      : DEFAULT_CONFIG.prayerManualTimes[key]) ??
+                    '07:00';
+                  const autoEntry = draftAutomaticPrayers.find((p) => p.key === key);
+                  const shownEntry = draftPrayers.find((p) => p.key === key);
+                  const autoFmt = autoEntry?.formatted || '--:--';
+                  const shownFmt = shownEntry?.formatted || '--:--';
+                  const usingManualToday =
+                    mode === 'manual' &&
+                    autoEntry &&
+                    shownEntry &&
+                    shownEntry.time.getTime() > autoEntry.time.getTime();
+
+                  const setPrayerMode = (nextMode: PrayerTimeMode) => {
+                    const nextModes: Record<PrayerKey, PrayerTimeMode> = {
+                      ...DEFAULT_CONFIG.prayerTimeModes,
+                      ...(config.prayerTimeModes || {}),
+                      [key]: nextMode,
+                    };
+                    const nextPatch: Partial<JwsConfig> = { prayerTimeModes: nextModes };
+                    if (key === 'dhuha') {
+                      nextPatch.dhuhaMode = nextMode;
+                    }
+                    patch(nextPatch);
+                  };
+
+                  const setPrayerManualTime = (nextHHMM: string) => {
+                    const nextTimes: Record<PrayerKey, string> = {
+                      ...DEFAULT_CONFIG.prayerManualTimes,
+                      ...(config.prayerManualTimes || {}),
+                      [key]: nextHHMM,
+                    };
+                    const nextPatch: Partial<JwsConfig> = { prayerManualTimes: nextTimes };
+                    if (key === 'dhuha') {
+                      nextPatch.dhuhaManualTime = nextHHMM;
+                    }
+                    patch(nextPatch);
+                  };
+
+                  const [rawH = '07', rawM = '00'] = manualTime.split(':');
+                  const hVal = Math.max(0, Math.min(23, Number(rawH) || 0));
+                  const mVal = Math.max(0, Math.min(59, Number(rawM) || 0));
+                  const updateHM = (nh: number, nm: number) => {
+                    const hh = String(Math.max(0, Math.min(23, nh))).padStart(2, '0');
+                    const mm = String(Math.max(0, Math.min(59, nm))).padStart(2, '0');
+                    setPrayerManualTime(`${hh}:${mm}`);
+                  };
+
+                  return (
+                    <div
+                      key={key}
+                      className={`p-3.5 rounded-xl border space-y-3 transition-colors ${
+                        mode === 'manual'
+                          ? 'bg-emerald-950/35 border-amber-400/55'
+                          : 'bg-[#07110E] border-emerald-900/60'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-white">{item.label}</p>
+                          <p className="text-[11px] text-stone-400 tabular-clock">
+                            Asli: <span className="text-stone-200">{autoFmt}</span>
+                            {' · '}Tampil:{' '}
+                            <span
+                              className={
+                                usingManualToday
+                                  ? 'text-amber-300 font-semibold'
+                                  : 'text-emerald-300 font-semibold'
+                              }
+                            >
+                              {shownFmt}
+                            </span>
+                            {mode === 'manual' && (
+                              <span
+                                className={`ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                  usingManualToday
+                                    ? 'bg-amber-500/20 text-amber-200'
+                                    : 'bg-emerald-500/20 text-emerald-200'
+                                }`}
+                              >
+                                {usingManualToday ? 'Pakai Manual' : 'Pakai Asli'}
+                              </span>
+                            )}
+                          </p>
+                        </div>
+
+                        <div className="inline-flex rounded-lg bg-[#0B1714] border border-emerald-900/70 p-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setPrayerMode('auto')}
+                            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                              mode === 'auto'
+                                ? 'bg-emerald-800 text-white'
+                                : 'text-stone-400 hover:text-white'
                             }`}
-                        >
-                          {presetTime}
-                        </button>
-                      ))}
+                          >
+                            Otomatis
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPrayerMode('manual')}
+                            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                              mode === 'manual'
+                                ? 'bg-amber-600 text-white'
+                                : 'text-stone-400 hover:text-white'
+                            }`}
+                          >
+                            Manual
+                          </button>
+                        </div>
+                      </div>
+
+                      {mode === 'manual' && (
+                        <div className="grid grid-cols-3 gap-2 pt-1 border-t border-emerald-900/50 items-end">
+                          <label className="block space-y-1">
+                            <span className="text-[11px] text-stone-400">Jam</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={23}
+                              value={hVal}
+                              onChange={(e) => updateHM(Number(e.target.value) || 0, mVal)}
+                              className="w-full px-2 py-1.5 rounded-lg bg-[#0B1714] border border-emerald-900/70 text-xs sm:text-sm tabular-clock text-white text-center focus:outline-none focus:border-amber-400"
+                            />
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-[11px] text-stone-400">Menit</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={59}
+                              value={mVal}
+                              onChange={(e) => updateHM(hVal, Number(e.target.value) || 0)}
+                              className="w-full px-2 py-1.5 rounded-lg bg-[#0B1714] border border-emerald-900/70 text-xs sm:text-sm tabular-clock text-white text-center focus:outline-none focus:border-amber-400"
+                            />
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-[11px] text-stone-400">HH:MM</span>
+                            <input
+                              type="time"
+                              value={manualTime}
+                              onChange={(e) => {
+                                if (/^([01]?\d|2[0-3]):[0-5]\d$/.test(e.target.value)) {
+                                  setPrayerManualTime(e.target.value);
+                                }
+                              }}
+                              className="w-full px-2 py-1.5 rounded-lg bg-[#0B1714] border border-emerald-900/70 text-xs sm:text-sm tabular-clock text-white focus:outline-none focus:border-amber-400"
+                            />
+                          </label>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                );
-              })()}
+                  );
+                })}
+              </div>
             </section>
 
             <hr className="border-emerald-900/40" />
@@ -1414,7 +2222,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Koreksi Manual / Ihtiyat (Menit)
                   </h3>
                   <p className="text-xs text-stone-400 mt-0.5">
-                    Tambahkan atau kurangi menit jika diperlukan penyesuaian dengan jadwal setempat
+                    Tambahkan atau kurangi menit pada waktu sholat sebenarnya sebelum dibandingkan dengan batas manual
                   </p>
                 </div>
                 <button
@@ -1428,17 +2236,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {PRAYER_LABELS.map((item) => {
-                  const isManualDhuha = item.key === 'dhuha' && config.dhuhaMode === 'manual';
+                  const isManualMode =
+                    (config.prayerTimeModes?.[item.key] ??
+                      (item.key === 'dhuha' ? config.dhuhaMode : 'auto')) === 'manual';
                   return (
                     <label
                       key={item.key}
-                      className={`block p-3 rounded-lg bg-[#07110E] border border-emerald-900/50 space-y-1.5 ${isManualDhuha ? 'opacity-55' : ''
-                        }`}
+                      className="block p-3 rounded-lg bg-[#07110E] border border-emerald-900/50 space-y-1.5"
                     >
                       <span className="text-xs font-medium text-stone-300 flex items-center justify-between gap-1">
                         <span>{item.label}</span>
-                        {isManualDhuha && (
-                          <span className="text-[10px] text-amber-300">Manual</span>
+                        {isManualMode && (
+                          <span className="text-[10px] text-amber-300">Min. Manual</span>
                         )}
                       </span>
                       <div className="flex items-center gap-1.5">
@@ -1446,7 +2255,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           type="number"
                           min={-15}
                           max={15}
-                          disabled={isManualDhuha}
                           value={config.corrections[item.key]}
                           onChange={(e) =>
                             patch({
@@ -1456,7 +2264,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               },
                             })
                           }
-                          className="w-full px-2.5 py-1.5 rounded bg-[#0B1714] border border-emerald-900/60 text-sm tabular-clock text-white text-center disabled:cursor-not-allowed"
+                          className="w-full px-2.5 py-1.5 rounded bg-[#0B1714] border border-emerald-900/60 text-sm tabular-clock text-white text-center"
                         />
                         <span className="text-xs text-stone-500">mnt</span>
                       </div>
@@ -2234,7 +3042,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                           {config.slideDurationMode === 'per-slide' && (
                             <label
                               className="flex items-center gap-1 text-[11px] text-stone-300"
@@ -2336,7 +3144,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <hr className="border-emerald-900/40" />
 
-            {/* Laporan Kas Masjid */}
+            {/* Laporan Kas Masjid (hanya tampil jika akun memiliki izin Kas Masjid) */}
+            {effectivePerms.finance && (
+            <>
             <section className="space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-amber-300">
@@ -2428,6 +3238,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </section>
 
             <hr className="border-emerald-900/40" />
+            </>
+            )}
 
             {/* Petugas Imam Sholat (Jadwal Harian Senin–Ahad + Ceklist 5 Waktu & Dhuha) */}
             <section className="space-y-4">
@@ -2899,6 +3711,109 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </>
         )}
 
+        {/* TAB KHUSUS BENDAHARA: LAPORAN KAS MASJID */}
+        {activeTab === 'finance' && effectivePerms.finance && (
+          <section className="space-y-5 max-w-2xl">
+            <div className="p-4 rounded-xl bg-emerald-950/40 border border-emerald-800/60 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-amber-300">
+                  Laporan Kas &amp; Infak Masjid
+                </h3>
+                <p className="text-xs text-stone-400 mt-0.5">
+                  Perbarui saldo awal, pemasukan, pengeluaran, dan catatan laporan lalu klik Simpan.
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-medium text-stone-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.finance.enabled}
+                  onChange={(e) =>
+                    patch({ finance: { ...config.finance, enabled: e.target.checked } })
+                  }
+                  className="w-4 h-4 accent-emerald-500"
+                />
+                Tampilkan Slide Kas
+              </label>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#07110E] border border-emerald-900/70 flex items-center justify-between">
+              <span className="text-xs text-stone-400">Estimasi Saldo Akhir Kas Masjid</span>
+              <span className="text-lg font-bold tabular-clock text-emerald-300">
+                Rp{' '}
+                {(
+                  (config.finance.saldoAwal || 0) +
+                  (config.finance.pemasukan || 0) -
+                  (config.finance.pengeluaran || 0)
+                ).toLocaleString('id-ID')}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <label className="block space-y-1 sm:col-span-2">
+                <span className="text-xs text-stone-300">Judul / Periode Laporan</span>
+                <input
+                  type="text"
+                  value={config.finance.periodLabel}
+                  onChange={(e) =>
+                    patch({ finance: { ...config.finance, periodLabel: e.target.value } })
+                  }
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#07110E] border border-emerald-900/70 text-sm text-white"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-stone-300">Saldo Awal (Rp)</span>
+                <input
+                  type="number"
+                  value={config.finance.saldoAwal}
+                  onChange={(e) =>
+                    patch({
+                      finance: { ...config.finance, saldoAwal: Number(e.target.value) || 0 },
+                    })
+                  }
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#07110E] border border-emerald-900/70 text-sm tabular-clock text-white"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-stone-300">Pemasukan Infak (Rp)</span>
+                <input
+                  type="number"
+                  value={config.finance.pemasukan}
+                  onChange={(e) =>
+                    patch({
+                      finance: { ...config.finance, pemasukan: Number(e.target.value) || 0 },
+                    })
+                  }
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#07110E] border border-emerald-900/70 text-sm tabular-clock text-white"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-stone-300">Pengeluaran (Rp)</span>
+                <input
+                  type="number"
+                  value={config.finance.pengeluaran}
+                  onChange={(e) =>
+                    patch({
+                      finance: { ...config.finance, pengeluaran: Number(e.target.value) || 0 },
+                    })
+                  }
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#07110E] border border-emerald-900/70 text-sm tabular-clock text-white"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-stone-300">Catatan Singkat</span>
+                <input
+                  type="text"
+                  value={config.finance.catatan}
+                  onChange={(e) =>
+                    patch({ finance: { ...config.finance, catatan: e.target.value } })
+                  }
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#07110E] border border-emerald-900/70 text-sm text-white"
+                />
+              </label>
+            </div>
+          </section>
+        )}
+
         {/* TAB 5: MEDIA TERJADWAL (VIDEO & SUARA OTOMATIS + PUTAR SEKARANG) */}
         {activeTab === 'scheduled' && (
           <ScheduledMediaManager
@@ -2915,7 +3830,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           />
         )}
 
-        {/* TAB 6: BACKUP & RESET */}
+        {/* TAB 6: KONEKSI WI-FI / LAN / WI-FI DIRECT & BLUETOOTH BLE */}
+        {activeTab === 'remote' && (
+          <BleRemotePanel
+            config={config}
+            bleState={bleState}
+            adminOnlyApp={adminOnlyApp}
+            activeChannel={activeChannel}
+            onActiveChannelChange={setActiveChannel}
+            wifiHost={wifiHost}
+            onWifiHostChange={setWifiHost}
+            onPatchConfig={patch}
+            onApplyPulledConfig={(pulled, nextState) => {
+              setDraftConfig(pulled);
+              onUpdate(pulled);
+              setStbSyncState(nextState || 'synced');
+              setStbSyncError('');
+            }}
+            onSyncFailed={(err) => {
+              setStbSyncState('failed');
+              setStbSyncError(err);
+            }}
+            onNotice={(msg) => setStatusMessage(msg)}
+          />
+        )}
+
+        {/* TAB 7: MANAJEMEN AKUN PENGURUS (DATABASE STB) */}
+        {activeTab === 'accounts' && effectivePerms.accounts && (
+          <AccountManagerPanel
+            currentUser={currentUser}
+            activeChannel={activeChannel}
+            bleState={bleState}
+            adminOnlyApp={adminOnlyApp}
+            onNotice={(msg) => setStatusMessage(msg)}
+          />
+        )}
+
+        {/* TAB 8: BACKUP & RESET */}
         {activeTab === 'backup' && (
           <section className="space-y-6 max-w-2xl">
             <div className="space-y-2">
@@ -3005,19 +3956,213 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     </>
   );
 
+  if (isPageMode && checkingSession) {
+    return (
+      <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#050E0B] text-stone-300 flex items-center justify-center p-4 text-sm">
+        Memeriksa sesi login admin...
+      </div>
+    );
+  }
+
+  if (isPageMode && authRequired) {
+    return (
+      <AdminLoginScreen
+        adminOnlyApp={adminOnlyApp}
+        onLoginSuccess={({
+          user,
+          channel,
+          wifiHost: nextHost,
+          config: pulledConfig,
+          syncState,
+          syncError,
+          mosqueName,
+        }) => {
+          setCurrentUser(user);
+          setActiveChannel(channel);
+          if (nextHost !== undefined) {
+            setWifiHost(nextHost);
+          }
+          if (pulledConfig) {
+            setDraftConfig(pulledConfig);
+            onUpdate(pulledConfig);
+          } else if (syncState === 'stb-empty') {
+            setDraftConfig(DEFAULT_CONFIG);
+            onUpdate(DEFAULT_CONFIG);
+          }
+          setStbSyncState(syncState);
+          setStbSyncError(syncError || '');
+          setAuthRequired(false);
+
+          // Arahkan langsung ke tab utama yang diizinkan jika sinkronisasi berhasil
+          if (syncState !== 'failed') {
+            const firstMainTab = (
+              [
+                ['display', user.permissions.display],
+                ['location', user.permissions.location],
+                ['adzan', user.permissions.adzan],
+                ['content', user.permissions.content],
+                ['finance', user.permissions.finance],
+                ['scheduled', user.permissions.scheduled],
+                ['accounts', user.permissions.accounts],
+                ['remote', user.permissions.remote],
+              ] as [TabId, boolean][]
+            ).find(([, allowed]) => allowed);
+            if (firstMainTab) {
+              setActiveTab(firstMainTab[0]);
+            }
+          }
+
+          if (syncState === 'synced') {
+            setStatusMessage(
+              `Terhubung ke ${mosqueName || pulledConfig?.mosqueName || 'STB'} (${user.displayName} · ${ROLE_META[user.role].label}). Pengaturan STB berhasil disinkronkan ke HP — klik Simpan jika ingin mengirim perubahan ke STB.`
+            );
+          } else if (syncState === 'stb-empty') {
+            setStatusMessage(
+              `Terhubung ke ${mosqueName || 'STB'} (${user.displayName}). STB masih memakai pengaturan awal — silakan ubah lalu klik Simpan untuk menerapkan ke STB.`
+            );
+          } else {
+            setStatusMessage(
+              `Login berhasil, namun gagal menarik pengaturan STB (${syncError || 'koneksi terputus'}). Klik "Tarik Pengaturan STB" terlebih dahulu.`
+            );
+          }
+        }}
+      />
+    );
+  }
+
   if (isPageMode) {
     return (
-      <div className="min-h-screen lg:h-screen w-screen bg-[#050E0B] text-stone-100 flex flex-col lg:overflow-hidden">
-        {/* Clean 3-Zone Top Bar for #/admin */}
-        <header className="shrink-0 border-b border-emerald-900/60 bg-[#08130F] px-4 sm:px-6 py-3">
-          <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-4">
-            <h1 className="text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-              Panel Admin Jam Sholat
-            </h1>
+      <div className="min-h-screen lg:h-screen w-full max-w-full overflow-x-hidden bg-[#050E0B] text-stone-100 flex flex-col lg:overflow-hidden">
+        {/* Auto-Responsive Top Bar & Wrapped Navigation Menu (tanpa scroll samping & tanpa overflow) */}
+        <header className="shrink-0 w-full max-w-full border-b border-emerald-900/60 bg-[#08130F] px-3 sm:px-6 py-3">
+          <div className="max-w-[1440px] w-full mx-auto flex flex-col gap-2.5">
+            {/* Baris 1: Judul + Badge Akun + Tombol Aksi (auto-wrap sesuai lebar layar) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0 w-full">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <h1 className="text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap">
+                  {adminOnlyApp ? 'Jasma Admin' : 'Panel Admin Jam Sholat'}
+                </h1>
+                {currentUser && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold max-w-full ${ROLE_META[currentUser.role].badgeClass}`}
+                    title={`Login sebagai ${currentUser.displayName} (@${currentUser.username})`}
+                  >
+                    <span className="shrink-0">{ROLE_META[currentUser.role].label}</span>
+                    <span className="opacity-60 shrink-0">·</span>
+                    <span className="max-w-[110px] truncate">{currentUser.displayName}</span>
+                  </span>
+                )}
+              </div>
 
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (effectivePerms.remote) {
+                      setActiveTab('remote');
+                      setStatusMessage('');
+                    }
+                  }}
+                  disabled={!effectivePerms.remote}
+                  title={
+                    activeChannel === 'ble' && bleState.connected && bleState.authenticated
+                      ? `Terhubung via Bluetooth BLE ke ${bleState.deviceName || 'JASMA-STB'}`
+                      : activeChannel === 'wifi' && wifiHost
+                        ? `Terhubung via Wi-Fi / LAN ke ${wifiHost}`
+                        : 'Pilih koneksi Bluetooth BLE atau Wi-Fi / LAN / Wi-Fi Direct'
+                  }
+                  className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                    effectivePerms.remote ? 'cursor-pointer' : 'cursor-default opacity-90'
+                  } ${
+                    activeChannel === 'ble' && bleState.connected && bleState.authenticated
+                      ? 'bg-sky-900/80 hover:bg-sky-800 border-sky-500/70 text-sky-100'
+                      : activeChannel === 'wifi' && wifiHost
+                        ? 'bg-emerald-900/80 hover:bg-emerald-800 border-emerald-500/70 text-emerald-100'
+                        : 'bg-white/5 hover:bg-white/10 border-white/15 text-stone-200'
+                  }`}
+                >
+                  {activeChannel === 'ble' && bleState.connected && bleState.authenticated ? (
+                    <>
+                      <BluetoothConnected className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-300 shrink-0" />
+                      <span className="hidden sm:inline">
+                        BLE: {bleState.deviceName || 'STB'}
+                      </span>
+                      <span className="sm:hidden">BLE Aktif</span>
+                    </>
+                  ) : activeChannel === 'wifi' && wifiHost ? (
+                    <>
+                      <Wifi className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-300 shrink-0" />
+                      <span className="hidden sm:inline tabular-clock">
+                        Wi-Fi: {wifiHost.replace(/^https?:\/\//, '').replace(/:8080$/, '')}
+                      </span>
+                      <span className="sm:hidden">Wi-Fi Aktif</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bluetooth className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-300 shrink-0" />
+                      <span className="hidden sm:inline">BLE / Wi-Fi</span>
+                      <span className="sm:hidden">Koneksi</span>
+                    </>
+                  )}
+                </button>
+                {effectivePerms.scheduled && (
+                  <button
+                    type="button"
+                    onClick={handleStopNowFromSettings}
+                    title="Hentikan video atau suara terjadwal yang sedang diputar di layar TV"
+                    className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-rose-900/85 hover:bg-rose-700 border border-rose-600/70 text-rose-50 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <span className="hidden sm:inline">Berhenti Putar Media</span>
+                    <span className="sm:hidden">Stop Media</span>
+                  </button>
+                )}
+                {!adminOnlyApp && (
+                  <a
+                    href="#/"
+                    className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-stone-100 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap"
+                  >
+                    <Monitor className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-300 shrink-0" />
+                    Layar Utama
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={handlePullFromStb}
+                  disabled={isPullingFromStb || isSaving}
+                  title="Tarik ulang pengaturan terkini dari STB ke HP Admin"
+                  className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-emerald-700/60 disabled:opacity-50 text-emerald-200 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <span className="hidden sm:inline">{isPullingFromStb ? 'Menarik...' : 'Tarik STB'}</span>
+                  <span className="sm:hidden">{isPullingFromStb ? '...' : 'Tarik'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={isSaving || isPullingFromStb || stbSyncState === 'failed'}
+                  className="flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-white text-xs sm:text-sm font-medium transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  {isSaving ? 'Menyimpan...' : 'Simpan'}
+                </button>
+                {currentUser && (
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    title="Keluar & ganti akun"
+                    className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-white/5 hover:bg-rose-950/80 border border-white/15 hover:border-rose-700/70 text-stone-200 hover:text-rose-200 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                    <span>Keluar</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Baris 2: Menu Navigasi Auto-Responsif (membungkus otomatis sesuai lebar layar, tanpa scroll ke kanan) */}
             <nav
               aria-label="Menu pengaturan"
-              className="hidden md:flex items-center gap-1 overflow-x-auto"
+              className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-emerald-900/50 w-full"
             >
               {tabs.map((t) => (
                 <button
@@ -3027,68 +4172,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     setActiveTab(t.id);
                     setStatusMessage('');
                   }}
-                  className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${activeTab === t.id
-                    ? 'bg-emerald-800/80 text-white'
-                    : 'text-stone-400 hover:text-stone-100 hover:bg-white/5'
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${activeTab === t.id
+                    ? 'bg-emerald-800/85 text-white border border-emerald-500/40'
+                    : 'bg-white/[0.03] text-stone-300 hover:text-white hover:bg-white/10 border border-transparent'
                     }`}
                 >
                   {t.label}
                 </button>
               ))}
             </nav>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleStopNowFromSettings}
-                title="Hentikan video atau suara terjadwal yang sedang diputar di layar TV"
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-900/85 hover:bg-rose-700 border border-rose-600/70 text-rose-50 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <span className="hidden sm:inline">Berhenti Putar Media</span>
-                <span className="sm:hidden">Stop Media</span>
-              </button>
-              <a
-                href="#/"
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-stone-100 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0"
-              >
-                <Monitor className="w-4 h-4 text-emerald-300" />
-                Layar Utama
-              </a>
-              <button
-                type="button"
-                onClick={handleSave}
-                disabled={isSaving}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-white text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Check className="w-4 h-4" />
-                {isSaving ? 'Menyimpan...' : 'Simpan'}
-              </button>
-            </div>
-          </div>
-
-          {/* Mobile Tabs Row */}
-          <div className="flex md:hidden items-center gap-1 pt-2.5 mt-2.5 border-t border-emerald-900/50 overflow-x-auto">
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => {
-                  setActiveTab(t.id);
-                  setStatusMessage('');
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${activeTab === t.id
-                  ? 'bg-emerald-800/80 text-white'
-                  : 'text-stone-400 hover:text-stone-100 hover:bg-white/5'
-                  }`}
-              >
-                {t.label}
-              </button>
-            ))}
           </div>
         </header>
 
         {/* Main 2-Column Remote Admin Workspace */}
-        <main className="flex-1 min-h-0 max-w-[1440px] w-full mx-auto flex flex-col lg:flex-row gap-5 p-4 sm:p-6 lg:overflow-hidden">
+        <main className="flex-1 min-h-0 max-w-[1440px] w-full mx-auto flex flex-col lg:flex-row gap-4 sm:gap-5 p-3 sm:p-6 lg:overflow-hidden">
           {/* Left: Full Settings Editor */}
           <div className="flex-1 min-w-0 min-h-0 bg-[#0B1714] border border-emerald-900/60 rounded-xl flex flex-col overflow-hidden shadow-xl">
             {settingsPanelContent}
@@ -3144,30 +4241,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </p>
             </div>
 
-            <div className="p-4 rounded-xl bg-[#0B1714] border border-emerald-900/60 space-y-2.5">
-              <h2 className="text-sm font-semibold text-white">Tautan Rute Aplikasi</h2>
-              <p className="text-xs text-stone-400">
-                Buka layar utama pada tab TV dan simpan perubahan dari halaman ini; data tersimpan di localStorage dan tersinkron otomatis.
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => handleCopyRouteUrl('display')}
-                  className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#07110E] hover:bg-white/10 border border-emerald-900/60 text-xs font-medium text-stone-200 cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5 text-emerald-300" />
-                  {copiedUrlType === 'display' ? 'Tersalin (#/)' : 'Salin URL Layar (#/)'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleCopyRouteUrl('admin')}
-                  className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#07110E] hover:bg-white/10 border border-emerald-900/60 text-xs font-medium text-stone-200 cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5 text-amber-300" />
-                  {copiedUrlType === 'admin' ? 'Tersalin (#/admin)' : 'Salin URL Admin (#/admin)'}
-                </button>
+            {!adminOnlyApp && (
+              <div className="p-4 rounded-xl bg-[#0B1714] border border-emerald-900/60 space-y-2.5">
+                <h2 className="text-sm font-semibold text-white">Tautan Rute Aplikasi</h2>
+                <p className="text-xs text-stone-400">
+                  Buka layar utama pada tab TV dan simpan perubahan dari halaman ini; data tersimpan di localStorage dan tersinkron otomatis.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyRouteUrl('display')}
+                    className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#07110E] hover:bg-white/10 border border-emerald-900/60 text-xs font-medium text-stone-200 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-emerald-300" />
+                    {copiedUrlType === 'display' ? 'Tersalin (#/)' : 'Salin URL Layar (#/)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyRouteUrl('admin')}
+                    className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#07110E] hover:bg-white/10 border border-emerald-900/60 text-xs font-medium text-stone-200 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-amber-300" />
+                    {copiedUrlType === 'admin' ? 'Tersalin (#/admin)' : 'Salin URL Admin (#/admin)'}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </aside>
         </main>
       </div>

@@ -48,7 +48,29 @@ export type LayoutId =
 
 export type DisplaySizeOption = 'sm' | 'md' | 'lg' | 'xl';
 
+export type UiFontId = 'jakarta' | 'inter' | 'poppins' | 'serif' | 'playfair' | 'mono';
+
+export type ClockFontId = 'mono' | 'orbitron' | 'jakarta' | 'serif';
+
+export type ArabicFontId = 'amiri' | 'scheherazade' | 'noto-naskh' | 'traditional';
+
+export interface CustomThemeColors {
+  enabled: boolean;
+  bgColor: string;
+  surfaceColor: string;
+  textColor: string;
+  mutedTextColor: string;
+  accentColor: string;
+  marqueeBgColor: string;
+  marqueeTextColor: string;
+  phaseBgColor: string;
+  phaseTextColor: string;
+  phaseAccentColor: string;
+}
+
 export type CalcMethodId = 'kemenag' | 'muhammadiyah' | 'mwl' | 'ummulqura';
+
+export type PrayerTimeMode = 'auto' | 'manual';
 
 export type JwsPhase = 'normal' | 'adzan' | 'iqomah' | 'sholat';
 
@@ -170,6 +192,10 @@ export interface JwsConfig {
   colorMode: ColorMode;
   glassOpacity: number; // 0..100 for glass & transparent themes
   accentColor: AccentColorId;
+  customColors: CustomThemeColors;
+  uiFont: UiFontId;
+  clockFont: ClockFontId;
+  arabicFont: ArabicFontId;
   layout: LayoutId;
   showSeconds: boolean;
   showImsak: boolean;
@@ -188,8 +214,10 @@ export interface JwsConfig {
   tz: number;
   calcMethod: CalcMethodId;
   hijriOffset: number; // -2 to +2 days
-  dhuhaMode: 'auto' | 'manual';
+  dhuhaMode: PrayerTimeMode;
   dhuhaManualTime: string; // HH:MM when dhuhaMode === 'manual'
+  prayerTimeModes: Record<PrayerKey, PrayerTimeMode>;
+  prayerManualTimes: Record<PrayerKey, string>; // HH:MM batas minimal manual per waktu sholat
   corrections: Record<PrayerKey, number>; // manual minute offsets
   // Adzan, Iqomah & Sholat timings
   adzanDurationMinutes: number;
@@ -220,6 +248,10 @@ export interface JwsConfig {
   youtubeLiveEnabled: boolean;
   youtubeLiveMuted: boolean;
   youtubeLiveUrl: string;
+  // Bluetooth BLE Admin Server (STB)
+  bleAdminEnabled: boolean;
+  bleDeviceName: string;
+  bleAdminPin: string;
   quotes: QuoteItem[];
   finance: FinanceReport;
   friday: FridaySchedule;

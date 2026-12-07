@@ -31,9 +31,11 @@ import {
 } from '../utils/scheduledMedia';
 import {
   deleteLocalMedia,
+  deleteStbUploadedMedia,
   extractYoutubeEmbedUrl,
   isSafeHttpUrl,
-  saveLocalMedia,
+  isStbUploadedMediaPath,
+  uploadOrStoreMediaFile,
 } from '../utils/videoStore';
 
 interface ScheduledMediaManagerProps {
@@ -72,6 +74,7 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
   const [editUrlInput, setEditUrlInput] = useState('');
   const [editErrorText, setEditErrorText] = useState('');
   const [editUploading, setEditUploading] = useState(false);
+  const [editUploadPercent, setEditUploadPercent] = useState(0);
 
   // New-item composer state
   const [mediaKind, setMediaKind] = useState<ScheduledMediaKind>('audio');
@@ -86,6 +89,7 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
   const [playUntilEnd, setPlayUntilEnd] = useState(true);
   const [maxDurationSeconds, setMaxDurationSeconds] = useState(300);
   const [uploading, setUploading] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState(0);
   const [errorText, setErrorText] = useState('');
 
   const toggleNewDay = (day: DayOfWeekKey) => {
@@ -148,25 +152,31 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
 
     const id = `sched-${Date.now()}`;
     setUploading(true);
+    setUploadPercent(0);
     try {
-      await saveLocalMedia(id, file);
+      const uploaded = await uploadOrStoreMediaFile(file, id, (pct) => setUploadPercent(pct));
       const fallbackTitle = file.name.replace(/\.[^.]+$/, '');
       const nextItem = buildBaseNewItem(
         id,
         titleInput.trim() || fallbackTitle,
-        'local',
-        id,
+        uploaded.sourceType,
+        uploaded.url,
         file.name
       );
       onChange([...items, nextItem]);
       setTitleInput('');
       onNotice?.(
-        `Jadwal ${mediaKind === 'video' ? 'video' : 'suara'} "${nextItem.title}" ditambahkan. Klik Simpan untuk mengaktifkan.`
+        uploaded.storedOnStb
+          ? `File ${mediaKind === 'video' ? 'video' : 'suara'} "${file.name}" berhasil diunggah ke STB! Klik Simpan untuk menerapkan ke TV.`
+          : `Jadwal ${mediaKind === 'video' ? 'video' : 'suara'} "${nextItem.title}" ditambahkan. Klik Simpan untuk mengaktifkan.`
       );
-    } catch {
-      setErrorText('Gagal menyimpan file media ke penyimpanan perangkat.');
+    } catch (err) {
+      setErrorText(
+        err instanceof Error ? err.message : 'Gagal mengunggah file media ke STB.'
+      );
     } finally {
       setUploading(false);
+      setUploadPercent(0);
     }
   };
 
@@ -239,6 +249,8 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
     }
     if (item.sourceType === 'local') {
       await deleteLocalMedia(item.url);
+    } else if (isStbUploadedMediaPath(item.url)) {
+      await deleteStbUploadedMedia(item.url);
     }
     onChange(items.filter((x) => x.id !== item.id));
   };
@@ -288,26 +300,36 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
 
     const newBlobKey = `sched-blob-${Date.now()}`;
     setEditUploading(true);
+    setEditUploadPercent(0);
     try {
-      await saveLocalMedia(newBlobKey, file);
-      if (item.sourceType === 'local' && item.url && item.url !== newBlobKey) {
+      const uploaded = await uploadOrStoreMediaFile(file, newBlobKey, (pct) =>
+        setEditUploadPercent(pct)
+      );
+      if (item.sourceType === 'local' && item.url && item.url !== uploaded.url) {
         await deleteLocalMedia(item.url);
+      } else if (isStbUploadedMediaPath(item.url) && item.url !== uploaded.url) {
+        await deleteStbUploadedMedia(item.url);
       }
       patchItem(item.id, {
         mediaKind: editMediaKind,
-        sourceType: 'local',
-        url: newBlobKey,
+        sourceType: uploaded.sourceType,
+        url: uploaded.url,
         fileName: file.name,
       });
       setEditingSourceId(null);
       setEditUrlInput('');
       onNotice?.(
-        `File media untuk "${item.title}" diperbarui ke "${file.name}". Klik Simpan untuk menerapkan.`
+        uploaded.storedOnStb
+          ? `File "${file.name}" berhasil diunggah ke STB untuk "${item.title}". Klik Simpan untuk menerapkan.`
+          : `File media untuk "${item.title}" diperbarui ke "${file.name}". Klik Simpan untuk menerapkan.`
       );
-    } catch {
-      setEditErrorText('Gagal menyimpan file pengganti ke penyimpanan perangkat.');
+    } catch (err) {
+      setEditErrorText(
+        err instanceof Error ? err.message : 'Gagal mengunggah file pengganti ke STB.'
+      );
     } finally {
       setEditUploading(false);
+      setEditUploadPercent(0);
     }
   };
 
@@ -609,7 +631,9 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
               >
                 <Upload className="w-3.5 h-3.5" />
                 {uploading
-                  ? 'Menyimpan...'
+                  ? uploadPercent > 0
+                    ? `Mengunggah ke STB (${uploadPercent}%)...`
+                    : 'Mengunggah...'
                   : mediaKind === 'audio'
                     ? 'Unggah File Suara (MP3/WAV/OGG)'
                     : 'Unggah File Video (MP4/WebM)'}
@@ -645,9 +669,9 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
           {errorText && <p className="text-xs text-rose-300">{errorText}</p>}
 
           <p className="text-[11px] text-stone-400">
-            Catatan: File unggahan lokal tersimpan offline di perangkat ini. Untuk memicu pemutaran
-            dari HP remote ke TV/STB, gunakan tautan URL langsung atau YouTube (atau unggah file lokal
-            langsung di perangkat TV/STB).
+            Catatan: Saat terhubung ke STB via Wi-Fi / LAN / Wi-Fi Direct, file video/suara yang
+            diunggah dari HP Admin akan langsung dikirim dan disimpan permanen di penyimpanan STB
+            agar tetap bisa diputar offline kapan saja.
           </p>
         </div>
       </div>
@@ -782,7 +806,9 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
                     <span className="text-stone-300 truncate max-w-md">
                       {item.sourceType === 'local'
                         ? item.fileName || `File tersimpan (${item.url})`
-                        : item.url}
+                        : isStbUploadedMediaPath(item.url)
+                          ? `${item.fileName || item.url.replace('/api/media/', '')} (Tersimpan di STB)`
+                          : item.url}
                     </span>
                   </div>
 
@@ -863,7 +889,9 @@ export const ScheduledMediaManager: React.FC<ScheduledMediaManagerProps> = ({
                           >
                             <Upload className="w-3.5 h-3.5" />
                             {editUploading
-                              ? 'Menyimpan...'
+                              ? editUploadPercent > 0
+                                ? `Mengunggah (${editUploadPercent}%)...`
+                                : 'Mengunggah...'
                               : editMediaKind === 'audio'
                                 ? 'Pilih File Suara Baru'
                                 : 'Pilih File Video Baru'}

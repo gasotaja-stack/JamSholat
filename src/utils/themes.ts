@@ -1,11 +1,15 @@
 import type { CSSProperties } from 'react';
 import {
   AccentColorId,
+  ArabicFontId,
+  ClockFontId,
   ColorMode,
+  CustomThemeColors,
   DisplaySizeOption,
   LayoutId,
   PrayerTimeEntry,
   ThemeId,
+  UiFontId,
 } from '../types/jws';
 
 export type GlassKind = 'dark' | 'light' | 'clear' | 'transparent';
@@ -816,3 +820,323 @@ export const RUNNING_TEXT_SCALE: Record<
     text: 'text-xl sm:text-2xl font-semibold',
   },
 };
+
+export interface FontPresetOption<T extends string> {
+  id: T;
+  label: string;
+  description: string;
+  cssFamily: string;
+}
+
+export const UI_FONT_PRESETS: FontPresetOption<UiFontId>[] = [
+  {
+    id: 'jakarta',
+    label: 'Plus Jakarta Sans',
+    description: 'Modern, bersih & mudah dibaca di TV (Default)',
+    cssFamily: '"Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif',
+  },
+  {
+    id: 'inter',
+    label: 'Inter Sans',
+    description: 'Tegas, rapi & netral untuk papan informasi',
+    cssFamily: '"Inter", ui-sans-serif, system-ui, -apple-system, sans-serif',
+  },
+  {
+    id: 'poppins',
+    label: 'Poppins',
+    description: 'Geometris bulat, ramah & jelas dari jauh',
+    cssFamily: '"Poppins", ui-sans-serif, system-ui, sans-serif',
+  },
+  {
+    id: 'serif',
+    label: 'Georgia Serif',
+    description: 'Serif klasik formal (100% offline bawaan sistem)',
+    cssFamily: 'Georgia, "Times New Roman", serif',
+  },
+  {
+    id: 'playfair',
+    label: 'Playfair Display',
+    description: 'Serif elegan bergaya arsitektur masjid',
+    cssFamily: '"Playfair Display", Georgia, serif',
+  },
+  {
+    id: 'mono',
+    label: 'JetBrains Mono',
+    description: 'Gaya digital monospaced presisi penuh',
+    cssFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
+  },
+];
+
+export const CLOCK_FONT_PRESETS: FontPresetOption<ClockFontId>[] = [
+  {
+    id: 'mono',
+    label: 'JetBrains Mono',
+    description: 'Angka digital presisi & stabil (Default)',
+    cssFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
+  },
+  {
+    id: 'orbitron',
+    label: 'Orbitron LED',
+    description: 'Gaya jam LED masjid modern futuristik',
+    cssFamily: '"Orbitron", "JetBrains Mono", ui-monospace, monospace',
+  },
+  {
+    id: 'jakarta',
+    label: 'Plus Jakarta Sans',
+    description: 'Angka modern tebal & bersih',
+    cssFamily: '"Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif',
+  },
+  {
+    id: 'serif',
+    label: 'Serif Klasik',
+    description: 'Angka serif elegan & hangat',
+    cssFamily: 'Georgia, "Times New Roman", serif',
+  },
+];
+
+export const ARABIC_FONT_PRESETS: FontPresetOption<ArabicFontId>[] = [
+  {
+    id: 'amiri',
+    label: 'Amiri Naskh',
+    description: 'Kaligrafi Naskh klasik indah (Default)',
+    cssFamily: '"Amiri", "Traditional Arabic", serif',
+  },
+  {
+    id: 'scheherazade',
+    label: 'Scheherazade New',
+    description: 'Gaya mushaf jelas & tegas di layar besar',
+    cssFamily: '"Scheherazade New", "Amiri", "Traditional Arabic", serif',
+  },
+  {
+    id: 'noto-naskh',
+    label: 'Noto Naskh Arabic',
+    description: 'Modern, rapi & mudah dibaca cepat',
+    cssFamily: '"Noto Naskh Arabic", "Amiri", sans-serif',
+  },
+  {
+    id: 'traditional',
+    label: 'Traditional Arabic',
+    description: 'Huruf Arab klasik bawaan sistem',
+    cssFamily: '"Traditional Arabic", "Arabic Typesetting", serif',
+  },
+];
+
+export interface CustomPalettePreset {
+  id: string;
+  label: string;
+  colors: Omit<CustomThemeColors, 'enabled'>;
+}
+
+export const CUSTOM_PALETTE_PRESETS: CustomPalettePreset[] = [
+  {
+    id: 'emerald-gold',
+    label: 'Zamrud & Emas',
+    colors: {
+      bgColor: '#071411',
+      surfaceColor: '#0B201B',
+      textColor: '#F5F5F4',
+      mutedTextColor: '#A7F3D0',
+      accentColor: '#FCD34D',
+      marqueeBgColor: '#05100D',
+      marqueeTextColor: '#E7E5E4',
+      phaseBgColor: '#061814',
+      phaseTextColor: '#FFFFFF',
+      phaseAccentColor: '#FCD34D',
+    },
+  },
+  {
+    id: 'midnight-sky',
+    label: 'Biru Malam',
+    colors: {
+      bgColor: '#070E1C',
+      surfaceColor: '#0E1A30',
+      textColor: '#F1F5F9',
+      mutedTextColor: '#93C5FD',
+      accentColor: '#38BDF8',
+      marqueeBgColor: '#040914',
+      marqueeTextColor: '#E2E8F0',
+      phaseBgColor: '#081226',
+      phaseTextColor: '#F8FAFC',
+      phaseAccentColor: '#7DD3FC',
+    },
+  },
+  {
+    id: 'kiswah-black',
+    label: 'Hitam Kiswah',
+    colors: {
+      bgColor: '#070709',
+      surfaceColor: '#131210',
+      textColor: '#FAFAFA',
+      mutedTextColor: '#D4D4D8',
+      accentColor: '#FACC15',
+      marqueeBgColor: '#030304',
+      marqueeTextColor: '#FEF3C7',
+      phaseBgColor: '#050507',
+      phaseTextColor: '#FFFFFF',
+      phaseAccentColor: '#FACC15',
+    },
+  },
+  {
+    id: 'andalusia-maroon',
+    label: 'Marun Andalusia',
+    colors: {
+      bgColor: '#16090D',
+      surfaceColor: '#251117',
+      textColor: '#FFF7ED',
+      mutedTextColor: '#FECDD3',
+      accentColor: '#FBBF24',
+      marqueeBgColor: '#100609',
+      marqueeTextColor: '#FEF3C7',
+      phaseBgColor: '#1A0A0F',
+      phaseTextColor: '#FFF7ED',
+      phaseAccentColor: '#FBBF24',
+    },
+  },
+  {
+    id: 'clean-white',
+    label: 'Putih Bersih',
+    colors: {
+      bgColor: '#F4F5F4',
+      surfaceColor: '#FFFFFF',
+      textColor: '#1C1917',
+      mutedTextColor: '#57534E',
+      accentColor: '#047857',
+      marqueeBgColor: '#064E3B',
+      marqueeTextColor: '#F5F5F4',
+      phaseBgColor: '#064E3B',
+      phaseTextColor: '#FFFFFF',
+      phaseAccentColor: '#FDE68A',
+    },
+  },
+];
+
+export function resolveUiFontFamily(fontId?: UiFontId): string {
+  return UI_FONT_PRESETS.find((f) => f.id === fontId)?.cssFamily || UI_FONT_PRESETS[0].cssFamily;
+}
+
+export function resolveClockFontFamily(fontId?: ClockFontId): string {
+  return CLOCK_FONT_PRESETS.find((f) => f.id === fontId)?.cssFamily || CLOCK_FONT_PRESETS[0].cssFamily;
+}
+
+export function resolveArabicFontFamily(fontId?: ArabicFontId): string {
+  return ARABIC_FONT_PRESETS.find((f) => f.id === fontId)?.cssFamily || ARABIC_FONT_PRESETS[0].cssFamily;
+}
+
+/**
+ * Generates CSS custom properties + inline fontFamily for typography customization
+ * across Main Display, Adzan/Iqomah/Sholat Overlay, and Live Preview.
+ */
+export function getTypographyStyleVars(
+  uiFont?: UiFontId,
+  clockFont?: ClockFontId,
+  arabicFont?: ArabicFontId
+): CSSProperties {
+  const uiFamily = resolveUiFontFamily(uiFont);
+  const clockFamily = resolveClockFontFamily(clockFont);
+  const arabicFamily = resolveArabicFontFamily(arabicFont);
+  return {
+    fontFamily: uiFamily,
+    ['--jws-font-ui' as string]: uiFamily,
+    ['--jws-font-clock' as string]: clockFamily,
+    ['--jws-font-arabic' as string]: arabicFamily,
+  };
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '').trim();
+  const full = clean.length === 3
+    ? clean.split('').map((c) => c + c).join('')
+    : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) {
+    return `rgba(11, 32, 27, ${alpha})`;
+  }
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export interface CustomColorStyles {
+  enabled: boolean;
+  root?: CSSProperties;
+  header?: CSSProperties;
+  surface?: CSSProperties;
+  card?: CSSProperties;
+  activeCard?: CSSProperties;
+  primaryText?: CSSProperties;
+  mutedText?: CSSProperties;
+  clockText?: CSSProperties;
+  accentText?: CSSProperties;
+  marquee?: CSSProperties;
+  marqueeText?: CSSProperties;
+  phaseRoot?: CSSProperties;
+  phaseGlow?: string;
+  phaseText?: CSSProperties;
+  phaseMutedText?: CSSProperties;
+  phaseAccent?: CSSProperties;
+}
+
+/**
+ * Generates inline CSS overrides when Custom Theme Colors are enabled,
+ * respecting Glass/Transparent opacity when active on Glass themes.
+ */
+export function getCustomColorStyles(
+  customColors?: CustomThemeColors,
+  isGlass?: boolean,
+  glassOpacity = 40
+): CustomColorStyles {
+  if (!customColors || !customColors.enabled) {
+    return { enabled: false };
+  }
+  const alpha = isGlass ? Math.max(0.12, Math.min(0.95, glassOpacity / 100)) : 1;
+  const surfaceBg = isGlass
+    ? hexToRgba(customColors.surfaceColor, alpha)
+    : customColors.surfaceColor;
+  const cardBg = isGlass
+    ? hexToRgba(customColors.surfaceColor, Math.max(0.1, alpha * 0.82))
+    : hexToRgba(customColors.textColor, 0.05);
+  const marqueeBg = isGlass
+    ? hexToRgba(customColors.marqueeBgColor, Math.min(0.96, alpha + 0.08))
+    : customColors.marqueeBgColor;
+
+  return {
+    enabled: true,
+    root: {
+      backgroundColor: customColors.bgColor,
+      color: customColors.textColor,
+    },
+    header: {
+      backgroundColor: surfaceBg,
+      borderColor: hexToRgba(customColors.accentColor, 0.28),
+    },
+    surface: {
+      backgroundColor: surfaceBg,
+      borderColor: hexToRgba(customColors.accentColor, 0.22),
+    },
+    card: {
+      backgroundColor: cardBg,
+      borderColor: hexToRgba(customColors.textColor, 0.14),
+    },
+    activeCard: {
+      backgroundColor: hexToRgba(customColors.accentColor, isGlass ? 0.34 : 0.22),
+      borderColor: customColors.accentColor,
+    },
+    primaryText: { color: customColors.textColor },
+    mutedText: { color: customColors.mutedTextColor },
+    clockText: { color: customColors.accentColor },
+    accentText: { color: customColors.accentColor },
+    marquee: {
+      backgroundColor: marqueeBg,
+      borderColor: hexToRgba(customColors.accentColor, 0.25),
+    },
+    marqueeText: { color: customColors.marqueeTextColor },
+    phaseRoot: {
+      backgroundColor: customColors.phaseBgColor,
+      color: customColors.phaseTextColor,
+    },
+    phaseGlow: `radial-gradient(circle at 50% 42%, ${hexToRgba(customColors.phaseAccentColor, 0.32)} 0%, ${customColors.phaseBgColor} 70%)`,
+    phaseText: { color: customColors.phaseTextColor },
+    phaseMutedText: { color: hexToRgba(customColors.phaseTextColor, 0.78) },
+    phaseAccent: { color: customColors.phaseAccentColor },
+  };
+}

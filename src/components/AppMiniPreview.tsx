@@ -12,9 +12,13 @@ import { getTimezoneLabel } from '../data/indonesianCities';
 import { formatCountdown } from '../utils/prayerTimes';
 import {
   ACCENT_PRESETS,
+  getCustomColorStyles,
   getGlassSurfaceStyles,
   getLayoutLabel,
+  getTypographyStyleVars,
   isDaytimeForAutoMode,
+  resolveArabicFontFamily,
+  resolveClockFontFamily,
   resolveTheme,
 } from '../utils/themes';
 
@@ -202,6 +206,35 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
     () => getGlassSurfaceStyles(theme, previewConfig.glassOpacity),
     [theme, previewConfig.glassOpacity]
   );
+  const customStyle = useMemo(
+    () =>
+      getCustomColorStyles(
+        previewConfig.customColors,
+        Boolean(theme.isGlass),
+        previewConfig.glassOpacity
+      ),
+    [previewConfig.customColors, theme.isGlass, previewConfig.glassOpacity]
+  );
+  const typographyVars = useMemo(
+    () =>
+      getTypographyStyleVars(
+        previewConfig.uiFont,
+        previewConfig.clockFont,
+        previewConfig.arabicFont
+      ),
+    [previewConfig.uiFont, previewConfig.clockFont, previewConfig.arabicFont]
+  );
+  const clockFontStyle = useMemo(
+    () => ({ fontFamily: resolveClockFontFamily(previewConfig.clockFont) }),
+    [previewConfig.clockFont]
+  );
+  const arabicFontStyle = useMemo(
+    () => ({ fontFamily: resolveArabicFontFamily(previewConfig.arabicFont) }),
+    [previewConfig.arabicFont]
+  );
+  const headerBarStyle = customStyle.enabled ? customStyle.header : glassStyles.header;
+  const surfacePanelStyle = customStyle.enabled ? customStyle.surface : glassStyles.surface;
+  const marqueeBarStyle = customStyle.enabled ? customStyle.marquee : glassStyles.marquee;
 
   const headerScale = TV_HEADER_SCALE[previewConfig.headerSize] || TV_HEADER_SCALE.lg;
   const sidebarWidth = TV_SIDEBAR_WIDTH[previewConfig.prayerTimeSize] || TV_SIDEBAR_WIDTH.md;
@@ -300,7 +333,11 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
         ) : (
           <>
             {sampleQuote?.arabic && (
-              <p dir="rtl" className="font-arabic text-4xl leading-[1.8] text-amber-200">
+              <p
+                dir="rtl"
+                style={{ ...arabicFontStyle, ...(customStyle.enabled ? customStyle.accentText : undefined) }}
+                className="font-arabic text-4xl leading-[1.8] text-amber-200"
+              >
                 {sampleQuote.arabic}
               </p>
             )}
@@ -326,15 +363,21 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
     return (
     <div className={`${sidebarWidth} shrink-0 h-full`}>
       <div
-        style={glassStyles.surface}
+        style={surfacePanelStyle}
         className={`flex flex-col h-full ${side === 'right' ? 'border-l' : 'border-r'
           } ${theme.surfaceBg} ${theme.surfaceBorder} px-4 py-3.5 gap-3`}
       >
         <div className="shrink-0 flex items-center justify-between px-1.5 pb-2 border-b border-current/10">
-          <span className={`text-xs font-semibold tracking-wider ${theme.mutedText}`}>
+          <span
+            style={customStyle.enabled ? customStyle.mutedText : undefined}
+            className={`text-xs font-semibold tracking-wider ${theme.mutedText}`}
+          >
             Jadwal Sholat Hari Ini
           </span>
-          <span className={`text-xs tabular-clock ${theme.mutedText}`}>
+          <span
+            style={{ ...clockFontStyle, ...(customStyle.enabled ? customStyle.mutedText : undefined) }}
+            className={`text-xs tabular-clock ${theme.mutedText}`}
+          >
             {count} Waktu
           </span>
         </div>
@@ -350,7 +393,15 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
             return (
               <div
                 key={entry.key}
-                style={!isNext ? glassStyles.card : undefined}
+                style={
+                  customStyle.enabled
+                    ? isNext
+                      ? customStyle.activeCard
+                      : customStyle.card
+                    : !isNext
+                      ? glassStyles.card
+                      : undefined
+                }
                 className={`flex-1 min-h-0 ${cardMaxHeightClass} flex items-center justify-between ${sidebarScale.cardPad} ${
                   theme.isGlass ? 'rounded-2xl' : 'rounded-xl'
                 } border ${isNext
@@ -364,6 +415,7 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
               >
                 <div className="flex flex-col min-w-0">
                   <span
+                    style={customStyle.enabled ? (isPassed ? { ...customStyle.mutedText, opacity: 0.6 } : customStyle.primaryText) : undefined}
                     className={`${sidebarScale.label} font-semibold tracking-wide truncate ${isNext
                       ? isLight
                         ? 'text-white'
@@ -376,12 +428,25 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
                     {entry.label}
                   </span>
                   {isNext && (
-                    <span className={`${sidebarScale.nextTag} font-medium ${theme.accentActiveSub}`}>
+                    <span
+                      style={customStyle.enabled ? customStyle.accentText : undefined}
+                      className={`${sidebarScale.nextTag} font-medium ${theme.accentActiveSub}`}
+                    >
                       Waktu Berikutnya
                     </span>
                   )}
                 </div>
                 <span
+                  style={{
+                    ...clockFontStyle,
+                    ...(customStyle.enabled
+                      ? isNext
+                        ? customStyle.accentText
+                        : isPassed
+                          ? { ...customStyle.mutedText, opacity: 0.6 }
+                          : customStyle.primaryText
+                      : undefined),
+                  }}
                   className={`tabular-clock ${sidebarScale.time} font-bold tracking-tight ${isNext
                     ? theme.accentActiveText
                     : isPassed
@@ -410,7 +475,7 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
       : `shrink-0 w-full ${variant === 'top' ? 'border-b' : 'border-t'} ${theme.surfaceBg} ${theme.surfaceBorder} ${classicScale.sectionPad}`;
 
     return (
-      <div style={glassStyles.surface} className={wrapperClass}>
+      <div style={surfacePanelStyle} className={wrapperClass}>
         <div className={`grid gap-2.5 ${classicGridCols}`}>
           {visiblePrayers.map((entry) => {
             const isNext = entry.key === phaseState.nextPrayer.key;
@@ -457,22 +522,50 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
             return (
               <div
                 key={entry.key}
-                style={!isNext ? glassStyles.card : undefined}
+                style={
+                  customStyle.enabled
+                    ? isNext
+                      ? customStyle.activeCard
+                      : customStyle.card
+                    : !isNext
+                      ? glassStyles.card
+                      : undefined
+                }
                 className={`relative flex flex-col items-center justify-center ${classicScale.cardPad} ${
                   theme.isGlass ? 'rounded-2xl' : 'rounded-lg'
                 } border ${cardClass}`}
               >
                 <span
+                  style={
+                    customStyle.enabled
+                      ? isNext
+                        ? customStyle.primaryText
+                        : isPassed
+                          ? { ...customStyle.mutedText, opacity: 0.6 }
+                          : customStyle.mutedText
+                      : undefined
+                  }
                   className={`${classicScale.label} font-semibold tracking-wide whitespace-nowrap mb-1 ${labelClass}`}
                 >
                   {entry.label}
                 </span>
                 <span
+                  style={{
+                    ...clockFontStyle,
+                    ...(customStyle.enabled
+                      ? isNext
+                        ? customStyle.accentText
+                        : isPassed
+                          ? { ...customStyle.mutedText, opacity: 0.6 }
+                          : customStyle.primaryText
+                      : undefined),
+                  }}
                   className={`tabular-clock ${classicScale.time} font-bold tracking-tight leading-none ${timeClass}`}
                 >
                   {entry.formatted}
                 </span>
                 <span
+                  style={customStyle.enabled && isNext ? customStyle.accentText : undefined}
                   className={`${classicScale.nextTag} font-medium leading-none ${isNext ? theme.accentActiveSub : 'opacity-0'
                     }`}
                 >
@@ -539,6 +632,8 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
           <div
             className={`absolute top-0 left-0 flex flex-col overflow-hidden select-none pointer-events-none ${theme.rootBg}`}
             style={{
+              ...typographyVars,
+              ...(customStyle.enabled ? customStyle.root : undefined),
               width: `${VIRTUAL_WIDTH}px`,
               height: `${VIRTUAL_HEIGHT}px`,
               transform: `scale(${scale})`,
@@ -563,34 +658,50 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
             {/* MINI HEADER */}
             {previewConfig.layout === 'clock-focus' ? (
               <div
-                style={glassStyles.header}
+                style={headerBarStyle}
                 className={`relative z-10 shrink-0 border-b ${theme.headerBg} ${theme.headerBorder} px-8 py-3 flex items-center justify-between gap-4`}
               >
                 <div className="min-w-0">
-                  <p className={`${headerScale.title} font-bold tracking-tight truncate ${theme.primaryText}`}>
+                  <p
+                    style={customStyle.enabled ? customStyle.primaryText : undefined}
+                    className={`${headerScale.title} font-bold tracking-tight truncate ${theme.primaryText}`}
+                  >
                     {previewConfig.mosqueName || 'Nama Masjid'}
                   </p>
-                  <p className={`${headerScale.address} truncate ${theme.secondaryText}`}>
+                  <p
+                    style={customStyle.enabled ? customStyle.mutedText : undefined}
+                    className={`${headerScale.address} truncate ${theme.secondaryText}`}
+                  >
                     {previewConfig.mosqueAddress || 'Alamat Masjid'}
                   </p>
                 </div>
                 <div className="text-right shrink-0">
-                  <p className={`${headerScale.date} font-semibold ${theme.primaryText}`}>
+                  <p
+                    style={customStyle.enabled ? customStyle.primaryText : undefined}
+                    className={`${headerScale.date} font-semibold ${theme.primaryText}`}
+                  >
                     {gregorianLabel}
                   </p>
-                  <p className={`${headerScale.subdate} ${theme.secondaryText}`}>
+                  <p
+                    style={customStyle.enabled ? customStyle.mutedText : undefined}
+                    className={`${headerScale.subdate} ${theme.secondaryText}`}
+                  >
                     {hijriInfo.formatted}
                   </p>
                 </div>
               </div>
             ) : (
               <div
-                style={glassStyles.header}
+                style={headerBarStyle}
                 className={`relative z-10 shrink-0 border-b ${theme.headerBg} ${theme.headerBorder} px-8 ${headerScale.headerPad}`}
               >
                 <div className="grid grid-cols-12 items-center gap-4">
                   <div className="col-span-4 flex items-baseline gap-2.5">
                     <div
+                      style={{
+                        ...clockFontStyle,
+                        ...(customStyle.enabled ? customStyle.clockText : undefined),
+                      }}
                       className={`tabular-clock font-bold tracking-tight leading-none ${theme.clockText} ${headerScale.clock}`}
                     >
                       <span>{hoursStr}</span>
@@ -602,32 +713,51 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
                         </span>
                       )}
                     </div>
-                    <span className={`${headerScale.tz} font-semibold ${theme.mutedText}`}>
+                    <span
+                      style={customStyle.enabled ? customStyle.mutedText : undefined}
+                      className={`${headerScale.tz} font-semibold ${theme.mutedText}`}
+                    >
                       {getTimezoneLabel(previewConfig.tz)}
                     </span>
                   </div>
 
                   <div className="col-span-4 text-center min-w-0">
-                    <p className={`${headerScale.title} font-bold tracking-tight truncate ${theme.primaryText}`}>
+                    <p
+                      style={customStyle.enabled ? customStyle.primaryText : undefined}
+                      className={`${headerScale.title} font-bold tracking-tight truncate ${theme.primaryText}`}
+                    >
                       {previewConfig.mosqueName || 'Nama Masjid'}
                     </p>
-                    <p className={`${headerScale.address} truncate mt-0.5 ${theme.secondaryText}`}>
+                    <p
+                      style={customStyle.enabled ? customStyle.mutedText : undefined}
+                      className={`${headerScale.address} truncate mt-0.5 ${theme.secondaryText}`}
+                    >
                       {previewConfig.mosqueAddress || 'Alamat Masjid'}
                     </p>
                   </div>
 
                   <div className="col-span-4 text-right flex flex-col items-end justify-center min-w-0">
-                    <p className={`${headerScale.date} font-semibold truncate ${theme.primaryText}`}>
+                    <p
+                      style={customStyle.enabled ? customStyle.primaryText : undefined}
+                      className={`${headerScale.date} font-semibold truncate ${theme.primaryText}`}
+                    >
                       {gregorianLabel}
                     </p>
                     <div
+                      style={customStyle.enabled ? customStyle.mutedText : undefined}
                       className={`flex items-center justify-end gap-x-2 ${headerScale.subdate} mt-0.5 ${theme.secondaryText}`}
                     >
                       <span>{hijriInfo.formatted}</span>
                       <span aria-hidden="true" className="opacity-50">
                         ·
                       </span>
-                      <span className={`tabular-clock font-semibold ${theme.accentText}`}>
+                      <span
+                        style={{
+                          ...clockFontStyle,
+                          ...(customStyle.enabled ? customStyle.accentText : undefined),
+                        }}
+                        className={`tabular-clock font-semibold ${theme.accentText}`}
+                      >
                         Menuju {phaseState.nextPrayer.label} -
                         {formatCountdown(phaseState.secondsRemaining)}
                       </span>
@@ -719,7 +849,10 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
 
             {/* MINI RUNNING TEXT FOOTER */}
             <div
-              style={glassStyles.marquee}
+              style={{
+                ...marqueeBarStyle,
+                ...(customStyle.enabled ? customStyle.marqueeText : undefined),
+              }}
               className={`relative z-10 shrink-0 ${marqueeScale.bar} border-t ${theme.marqueeBg} ${theme.marqueeBorder} ${theme.marqueeText} flex items-center overflow-hidden px-6`}
             >
               <div className={`whitespace-nowrap truncate ${marqueeScale.text} tracking-wide`}>

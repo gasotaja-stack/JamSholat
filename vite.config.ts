@@ -5,7 +5,15 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const isLegacy6 = process.env.JASMA_LEGACY6 === 'true';
   return {
+    build: isLegacy6
+      ? {
+          outDir: 'dist-android6',
+          target: 'chrome64',
+          cssTarget: 'chrome64',
+        }
+      : undefined,
     plugins: [
       react(),
       tailwindcss(),
@@ -20,7 +28,7 @@ export default defineConfig(() => {
             return;
           }
           const rootDir = import.meta.dirname;
-          const distDir = path.resolve(rootDir, 'dist');
+          const distDir = path.resolve(rootDir, isLegacy6 ? 'dist-android6' : 'dist');
           const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {

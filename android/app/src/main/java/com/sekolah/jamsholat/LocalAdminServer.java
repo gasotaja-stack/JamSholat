@@ -5,12 +5,15 @@ import android.content.SharedPreferences;
 import android.util.Log;
 import org.json.JSONObject;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -27,8 +30,18 @@ public class LocalAdminServer extends NanoHTTPD {
     private static final String WEB_UPDATE_DIR = "web_update";
     private static final String WEB_STAGING_DIR = "web_update_staging";
     private static final String WEB_BACKUP_DIR = "web_update_backup";
+    private static final String MEDIA_UPLOADS_DIR = "media_uploads";
+    private static final long MAX_MEDIA_UPLOAD_BYTES = 160L * 1024L * 1024L; // 160 MB max
+    private static final int MAX_FAILED_PIN_ATTEMPTS = 5;
+    private static final long PIN_LOCKOUT_MS = 30_000L;
+
+    private static final class PinLockState {
+        int failedAttempts;
+        long lockedUntilMs;
+    }
 
     private final Context context;
+    private final Map<String, PinLockState> pinLockByIp = new HashMap<>();
 
     public LocalAdminServer(Context context, int port) {
         super(port);
@@ -48,24 +61,84 @@ public class LocalAdminServer extends NanoHTTPD {
             return withCors(newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, ""));
         }
 
-        // 1. Terima simpanan pengaturan dari HP / TV (POST /api/settings)
-        if ("/api/settings".equals(uri) && Method.POST.equals(method)) {
+        // 0b. Login akun (Username + Password/PIN) & verifikasi sesi Wi-Fi / LAN / Wi-Fi Direct
+        if (("/api/login".equals(uri) || "/api/auth".equals(uri)) && Method.POST.equals(method)) {
+            return handleAuthVerify(session);
+        }
+        if ("/api/logout".equals(uri) && Method.POST.equals(method)) {
+            String token = extractProvidedToken(session);
+            if (!token.isEmpty()) {
+                AccountStore.revokeSession(token);
+            }
+            return utf8JsonResponse(Response.Status.OK, "{\"ok\":true}");
+        }
+        if ("/api/me".equals(uri) && Method.GET.equals(method)) {
+            AuthOutcome auth = resolveAuthorizedAccount(session);
+            if (auth.errorResponse != null) return auth.errorResponse;
             try {
-                Map<String, String> files = new HashMap<>();
-                session.parseBody(files);
-                String jsonBody = files.get("postData");
+                return jsonResponse(Response.Status.OK, new JSONObject()
+                        .put("ok", true)
+                        .put("user", auth.account.toPublicJson()));
+            } catch (Exception e) {
+                return errorJsonResponse(Response.Status.INTERNAL_ERROR, "Gagal membaca sesi akun.");
+            }
+        }
+        if ("/api/accounts".equals(uri) && Method.GET.equals(method)) {
+            AuthOutcome auth = resolveAuthorizedAccount(session);
+            if (auth.errorResponse != null) return auth.errorResponse;
+            if (!auth.account.permissions.accounts) {
+                return authErrorResponse(Response.Status.FORBIDDEN, "Hanya Super Admin yang dapat melihat daftar akun.", "FORBIDDEN");
+            }
+            try {
+                return jsonResponse(Response.Status.OK, new JSONObject()
+                        .put("ok", true)
+                        .put("accounts", AccountStore.listAccountsPublicJson(context)));
+            } catch (Exception e) {
+                return errorJsonResponse(Response.Status.INTERNAL_ERROR, "Gagal membaca database akun.");
+            }
+        }
+        if ("/api/accounts".equals(uri) && Method.POST.equals(method)) {
+            AuthOutcome auth = resolveAuthorizedAccount(session);
+            if (auth.errorResponse != null) return auth.errorResponse;
+            if (!auth.account.permissions.accounts) {
+                return authErrorResponse(Response.Status.FORBIDDEN, "Hanya Super Admin yang dapat mengelola akun.", "FORBIDDEN");
+            }
+            try {
+                String body = readUtf8Body(session);
+                JSONObject reqObj = new JSONObject(body != null && !body.trim().isEmpty() ? body : "{}");
+                org.json.JSONArray updated = AccountStore.mutateAccounts(context, reqObj);
+                return jsonResponse(Response.Status.OK, new JSONObject()
+                        .put("ok", true)
+                        .put("accounts", updated));
+            } catch (IllegalArgumentException iae) {
+                return errorJsonResponse(Response.Status.BAD_REQUEST, iae.getMessage());
+            } catch (Exception e) {
+                Log.e(TAG, "Gagal mengelola akun STB", e);
+                return errorJsonResponse(Response.Status.INTERNAL_ERROR, "Gagal memproses perubahan akun.");
+            }
+        }
+
+        // 1. Terima simpanan pengaturan dari HP / TV (POST /api/settings)
+        // Baca raw bytes secara eksplisit sebagai UTF-8 (NanoHTTPD parseBody memakai US-ASCII jika tanpa charset,
+        // yang merusak karakter Arab menjadi U+FFFD '').
+        if ("/api/settings".equals(uri) && Method.POST.equals(method)) {
+            AuthOutcome auth = resolveAuthorizedAccount(session);
+            if (auth.errorResponse != null) return auth.errorResponse;
+            try {
+                String jsonBody = readUtf8Body(session);
                 if (jsonBody == null || jsonBody.trim().isEmpty()) {
                     jsonBody = "{}";
                 }
 
-                // Validasi bahwa payload benar-benar objek JSON yang valid
-                new JSONObject(jsonBody);
-
                 SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-                prefs.edit().putString(KEY_CONFIG_JSON, jsonBody).apply();
+                String currentJson = prefs.getString(KEY_CONFIG_JSON, "{}");
+                // Validasi JSON & saring hanya field yang diizinkan sesuai role/permission akun yang login
+                String mergedJson = AccountStore.mergeAllowedConfig(currentJson, jsonBody, auth.account.permissions);
+
+                prefs.edit().putString(KEY_CONFIG_JSON, mergedJson).apply();
 
                 if (context instanceof MainActivity) {
-                    ((MainActivity) context).reloadWebSettings(jsonBody);
+                    ((MainActivity) context).reloadWebSettings(mergedJson);
                 }
 
                 return jsonResponse(Response.Status.OK, new JSONObject().put("status", "ok"));
@@ -78,15 +151,62 @@ public class LocalAdminServer extends NanoHTTPD {
 
         // 2. Kirim data pengaturan saat ini ke HP / TV (GET /api/settings)
         if ("/api/settings".equals(uri) && Method.GET.equals(method)) {
+            AuthOutcome auth = resolveAuthorizedAccount(session);
+            if (auth.errorResponse != null) return auth.errorResponse;
             SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             String savedJson = prefs.getString(KEY_CONFIG_JSON, "{}");
-            Response res = newFixedLengthResponse(Response.Status.OK, "application/json", savedJson);
+            Response res = utf8JsonResponse(Response.Status.OK, savedJson);
             res.addHeader("Cache-Control", "no-store");
-            return withCors(res);
+            return res;
+        }
+
+        // 2b. Info identitas & daftar IP jaringan STB untuk discovery Wi-Fi / LAN / Wi-Fi Direct (GET /api/info)
+        if ("/api/info".equals(uri) && Method.GET.equals(method)) {
+            JSONObject info = LanDiscoveryServer.buildInfoJson(context);
+            try {
+                info.put("pinRequired", true);
+                info.put("multiAccount", true);
+            } catch (Exception ignored) {
+            }
+            Response res = utf8JsonResponse(Response.Status.OK, info.toString());
+            res.addHeader("Cache-Control", "no-store");
+            return res;
+        }
+
+        // 2c. Upload file media video/audio secara streaming langsung ke penyimpanan STB (POST /api/upload-media)
+        if ("/api/upload-media".equals(uri) && Method.POST.equals(method)) {
+            AuthOutcome auth = resolveAuthorizedAccount(session);
+            if (auth.errorResponse != null) return auth.errorResponse;
+            if (!auth.account.permissions.content && !auth.account.permissions.scheduled) {
+                return authErrorResponse(Response.Status.FORBIDDEN, "Akun Anda tidak memiliki izin mengunggah media video/suara.", "FORBIDDEN");
+            }
+            return handleMediaUpload(session);
+        }
+
+        // 2d. Sajikan file media yang diunggah dengan dukungan HTTP Range (GET/HEAD /api/media/<filename>)
+        if (uri.startsWith("/api/media/") && (Method.GET.equals(method) || Method.HEAD.equals(method))) {
+            String fileName = uri.substring("/api/media/".length());
+            return handleServeUploadedMedia(session, fileName, Method.HEAD.equals(method));
+        }
+
+        // 2e. Hapus file media dari penyimpanan STB (DELETE /api/media/<filename>)
+        if (uri.startsWith("/api/media/") && Method.DELETE.equals(method)) {
+            AuthOutcome auth = resolveAuthorizedAccount(session);
+            if (auth.errorResponse != null) return auth.errorResponse;
+            if (!auth.account.permissions.content && !auth.account.permissions.scheduled) {
+                return authErrorResponse(Response.Status.FORBIDDEN, "Akun Anda tidak memiliki izin menghapus media.", "FORBIDDEN");
+            }
+            String fileName = uri.substring("/api/media/".length());
+            return handleDeleteUploadedMedia(fileName);
         }
 
         // 3. Endpoint Upload File Update ZIP secara manual (POST /api/upload-update)
         if ("/api/upload-update".equals(uri) && Method.POST.equals(method)) {
+            AuthOutcome auth = resolveAuthorizedAccount(session);
+            if (auth.errorResponse != null) return auth.errorResponse;
+            if (!auth.account.permissions.backup) {
+                return authErrorResponse(Response.Status.FORBIDDEN, "Akun Anda tidak memiliki izin memperbarui sistem aplikasi.", "FORBIDDEN");
+            }
             File stagingDir = new File(context.getFilesDir(), WEB_STAGING_DIR);
             File backupDir = new File(context.getFilesDir(), WEB_BACKUP_DIR);
             try {
@@ -185,8 +305,8 @@ public class LocalAdminServer extends NanoHTTPD {
 
             File targetFile = (insideRoot && requestedFile.isFile()) ? requestedFile : indexFile;
             String mimeType = targetFile.equals(indexFile)
-                    ? "text/html"
-                    : getMimeTypeForFile(targetFile.getName());
+                    ? "text/html; charset=utf-8"
+                    : withUtf8CharsetIfText(getMimeTypeForFile(targetFile.getName()));
 
             Response res = newChunkedResponse(Response.Status.OK, mimeType, new FileInputStream(targetFile));
             if (targetFile.equals(indexFile)) {
@@ -204,7 +324,7 @@ public class LocalAdminServer extends NanoHTTPD {
         String assetPath = "public/" + cleanPath;
         try {
             InputStream inputStream = context.getAssets().open(assetPath);
-            String mimeType = getMimeTypeForFile(assetPath);
+            String mimeType = withUtf8CharsetIfText(getMimeTypeForFile(assetPath));
             Response res = newChunkedResponse(Response.Status.OK, mimeType, inputStream);
             if ("public/index.html".equals(assetPath)) {
                 res.addHeader("Cache-Control", "no-cache");
@@ -213,7 +333,7 @@ public class LocalAdminServer extends NanoHTTPD {
         } catch (Exception e) {
             try {
                 InputStream indexStream = context.getAssets().open("public/index.html");
-                Response res = newChunkedResponse(Response.Status.OK, "text/html", indexStream);
+                Response res = newChunkedResponse(Response.Status.OK, "text/html; charset=utf-8", indexStream);
                 res.addHeader("Cache-Control", "no-cache");
                 return res;
             } catch (Exception ex) {
@@ -252,22 +372,582 @@ public class LocalAdminServer extends NanoHTTPD {
         return null;
     }
 
+    private String readUtf8Body(IHTTPSession session) throws IOException {
+        Map<String, String> headers = session.getHeaders();
+        String contentLengthHeader = headers != null ? headers.get("content-length") : null;
+        int contentLength = -1;
+        if (contentLengthHeader != null) {
+            try {
+                contentLength = Integer.parseInt(contentLengthHeader.trim());
+            } catch (NumberFormatException ignored) {
+                contentLength = -1;
+            }
+        }
+
+        if (contentLength == 0) {
+            return "";
+        }
+
+        // Batasi ukuran body maksimal 12 MB agar aman dari OOM
+        int maxBytes = 12 * 1024 * 1024;
+        if (contentLength > maxBytes) {
+            throw new IOException("Payload pengaturan terlalu besar.");
+        }
+
+        InputStream input = session.getInputStream();
+        ByteArrayOutputStream out = new ByteArrayOutputStream(contentLength > 0 ? contentLength : 4096);
+        byte[] buffer = new byte[8192];
+
+        if (contentLength > 0) {
+            int remaining = contentLength;
+            while (remaining > 0) {
+                int read = input.read(buffer, 0, Math.min(buffer.length, remaining));
+                if (read == -1) {
+                    break;
+                }
+                out.write(buffer, 0, read);
+                remaining -= read;
+            }
+        } else {
+            int total = 0;
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new IOException("Payload pengaturan terlalu besar.");
+                }
+                out.write(buffer, 0, read);
+            }
+        }
+
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private String withUtf8CharsetIfText(String mimeType) {
+        if (mimeType == null || mimeType.isEmpty()) {
+            return "application/octet-stream";
+        }
+        String lower = mimeType.toLowerCase();
+        if (lower.contains("charset=")) {
+            return mimeType;
+        }
+        if (lower.startsWith("text/")
+                || lower.contains("javascript")
+                || lower.contains("json")
+                || lower.contains("xml")
+                || lower.contains("svg")) {
+            return mimeType + "; charset=utf-8";
+        }
+        return mimeType;
+    }
+
+    private Response utf8JsonResponse(Response.Status status, String rawJson) {
+        byte[] bytes = (rawJson != null ? rawJson : "{}").getBytes(StandardCharsets.UTF_8);
+        Response res = newFixedLengthResponse(
+                status,
+                "application/json; charset=utf-8",
+                new ByteArrayInputStream(bytes),
+                bytes.length
+        );
+        return withCors(res);
+    }
+
+    private Response handleMediaUpload(IHTTPSession session) {
+        File mediaDir = new File(context.getFilesDir(), MEDIA_UPLOADS_DIR);
+        if (!mediaDir.isDirectory() && !mediaDir.mkdirs()) {
+            return errorJsonResponse(Response.Status.INTERNAL_ERROR, "Gagal membuat folder media di STB.");
+        }
+
+        Map<String, String> headers = session.getHeaders();
+        String contentLengthHeader = headers != null ? headers.get("content-length") : null;
+        long contentLength = -1L;
+        if (contentLengthHeader != null) {
+            try {
+                contentLength = Long.parseLong(contentLengthHeader.trim());
+            } catch (NumberFormatException ignored) {
+                contentLength = -1L;
+            }
+        }
+        if (contentLength <= 0L) {
+            return errorJsonResponse(Response.Status.BAD_REQUEST, "Ukuran file media tidak valid atau kosong.");
+        }
+        if (contentLength > MAX_MEDIA_UPLOAD_BYTES) {
+            return errorJsonResponse(Response.Status.BAD_REQUEST, "Ukuran file media melebihi batas maksimal 160 MB.");
+        }
+
+        Map<String, List<String>> params = session.getParameters();
+        String rawName = null;
+        if (params != null && params.containsKey("name") && !params.get("name").isEmpty()) {
+            rawName = params.get("name").get(0);
+        }
+        if ((rawName == null || rawName.trim().isEmpty()) && headers != null) {
+            rawName = headers.get("x-media-filename");
+        }
+        String contentType = headers != null ? headers.get("content-type") : "";
+        String ext = resolveSafeMediaExtension(rawName, contentType);
+        String safeFileName = "media-" + System.currentTimeMillis() + "-" + ((int) (Math.random() * 900000) + 100000) + "." + ext;
+        File destFile = new File(mediaDir, safeFileName);
+
+        try {
+            InputStream input = session.getInputStream();
+            byte[] buffer = new byte[65536];
+            long remaining = contentLength;
+            long written = 0L;
+            try (FileOutputStream fout = new FileOutputStream(destFile)) {
+                while (remaining > 0L) {
+                    int toRead = (int) Math.min(buffer.length, remaining);
+                    int read = input.read(buffer, 0, toRead);
+                    if (read == -1) {
+                        break;
+                    }
+                    fout.write(buffer, 0, read);
+                    remaining -= read;
+                    written += read;
+                }
+            }
+
+            if (written <= 0L || written < contentLength) {
+                destFile.delete();
+                return errorJsonResponse(Response.Status.BAD_REQUEST, "Unggahan file media terputus sebelum selesai.");
+            }
+
+            JSONObject res = new JSONObject();
+            res.put("ok", true);
+            res.put("mediaPath", "/api/media/" + safeFileName);
+            res.put("fileName", safeFileName);
+            res.put("size", written);
+            return jsonResponse(Response.Status.OK, res);
+        } catch (Exception e) {
+            Log.e(TAG, "Gagal menyimpan unggahan media ke STB", e);
+            if (destFile.exists()) {
+                destFile.delete();
+            }
+            return errorJsonResponse(
+                    Response.Status.INTERNAL_ERROR,
+                    e.getMessage() != null ? e.getMessage() : "Gagal menyimpan file media di STB."
+            );
+        }
+    }
+
+    private Response handleServeUploadedMedia(IHTTPSession session, String fileName, boolean headOnly) {
+        if (fileName == null || !fileName.matches("^[a-zA-Z0-9._-]+$")) {
+            return withCors(newFixedLengthResponse(Response.Status.BAD_REQUEST, MIME_PLAINTEXT, "Invalid media name"));
+        }
+
+        try {
+            File mediaDir = new File(context.getFilesDir(), MEDIA_UPLOADS_DIR).getCanonicalFile();
+            File targetFile = new File(mediaDir, fileName).getCanonicalFile();
+            if (!targetFile.getPath().startsWith(mediaDir.getPath() + File.separator) || !targetFile.isFile()) {
+                return withCors(newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Media not found"));
+            }
+
+            long fileLen = targetFile.length();
+            String mimeType = resolveMediaMimeType(targetFile.getName());
+            String etag = Integer.toHexString((targetFile.getName() + targetFile.lastModified() + fileLen).hashCode());
+
+            if (headOnly) {
+                Response headRes = newFixedLengthResponse(Response.Status.OK, mimeType, "");
+                headRes.addHeader("Accept-Ranges", "bytes");
+                headRes.addHeader("Content-Length", String.valueOf(fileLen));
+                headRes.addHeader("ETag", etag);
+                return withCors(headRes);
+            }
+
+            Map<String, String> headers = session.getHeaders();
+            String rangeHeader = headers != null ? headers.get("range") : null;
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                String rangeSpec = rangeHeader.substring("bytes=".length()).trim();
+                int commaIdx = rangeSpec.indexOf(',');
+                if (commaIdx >= 0) {
+                    rangeSpec = rangeSpec.substring(0, commaIdx).trim();
+                }
+                int dashIdx = rangeSpec.indexOf('-');
+                long startFrom = 0L;
+                long endAt = fileLen - 1L;
+                if (dashIdx >= 0) {
+                    String startPart = rangeSpec.substring(0, dashIdx).trim();
+                    String endPart = rangeSpec.substring(dashIdx + 1).trim();
+                    if (!startPart.isEmpty()) {
+                        startFrom = Long.parseLong(startPart);
+                    }
+                    if (!endPart.isEmpty()) {
+                        endAt = Long.parseLong(endPart);
+                    }
+                    if (startPart.isEmpty() && !endPart.isEmpty()) {
+                        long suffixLen = Long.parseLong(endPart);
+                        startFrom = Math.max(0L, fileLen - suffixLen);
+                        endAt = fileLen - 1L;
+                    }
+                }
+
+                if (startFrom < 0L || startFrom >= fileLen) {
+                    Response rangeErr = newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE, MIME_PLAINTEXT, "");
+                    rangeErr.addHeader("Content-Range", "bytes */" + fileLen);
+                    return withCors(rangeErr);
+                }
+                if (endAt >= fileLen) {
+                    endAt = fileLen - 1L;
+                }
+                long newLen = Math.max(0L, endAt - startFrom + 1L);
+                FileInputStream fis = new FileInputStream(targetFile);
+                long skipped = 0L;
+                while (skipped < startFrom) {
+                    long s = fis.skip(startFrom - skipped);
+                    if (s <= 0L) break;
+                    skipped += s;
+                }
+
+                Response res = newFixedLengthResponse(Response.Status.PARTIAL_CONTENT, mimeType, fis, newLen);
+                res.addHeader("Accept-Ranges", "bytes");
+                res.addHeader("Content-Range", "bytes " + startFrom + "-" + endAt + "/" + fileLen);
+                res.addHeader("ETag", etag);
+                res.addHeader("Cache-Control", "public, max-age=86400");
+                return withCors(res);
+            }
+
+            FileInputStream fis = new FileInputStream(targetFile);
+            Response res = newFixedLengthResponse(Response.Status.OK, mimeType, fis, fileLen);
+            res.addHeader("Accept-Ranges", "bytes");
+            res.addHeader("ETag", etag);
+            res.addHeader("Cache-Control", "public, max-age=86400");
+            return withCors(res);
+        } catch (Exception e) {
+            Log.e(TAG, "Gagal menyajikan media " + fileName, e);
+            return withCors(newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Error serving media"));
+        }
+    }
+
+    private Response handleDeleteUploadedMedia(String fileName) {
+        if (fileName == null || !fileName.matches("^[a-zA-Z0-9._-]+$")) {
+            return errorJsonResponse(Response.Status.BAD_REQUEST, "Nama file media tidak valid.");
+        }
+        try {
+            File mediaDir = new File(context.getFilesDir(), MEDIA_UPLOADS_DIR).getCanonicalFile();
+            File targetFile = new File(mediaDir, fileName).getCanonicalFile();
+            if (targetFile.getPath().startsWith(mediaDir.getPath() + File.separator) && targetFile.isFile()) {
+                targetFile.delete();
+            }
+            return jsonResponse(Response.Status.OK, new JSONObject().put("ok", true));
+        } catch (Exception e) {
+            return errorJsonResponse(Response.Status.INTERNAL_ERROR, "Gagal menghapus file media.");
+        }
+    }
+
+    private String resolveSafeMediaExtension(String rawName, String contentType) {
+        if (rawName != null) {
+            int dot = rawName.lastIndexOf('.');
+            if (dot >= 0 && dot < rawName.length() - 1) {
+                String candidate = rawName.substring(dot + 1).toLowerCase().replaceAll("[^a-z0-9]", "");
+                switch (candidate) {
+                    case "mp4":
+                    case "webm":
+                    case "ogg":
+                    case "ogv":
+                    case "mov":
+                    case "m4v":
+                    case "mp3":
+                    case "wav":
+                    case "m4a":
+                    case "aac":
+                    case "flac":
+                        return candidate;
+                    default:
+                        break;
+                }
+            }
+        }
+        String lowerCt = contentType != null ? contentType.toLowerCase() : "";
+        if (lowerCt.contains("webm")) return "webm";
+        if (lowerCt.contains("ogg")) return "ogg";
+        if (lowerCt.contains("mpeg") || lowerCt.contains("mp3")) return "mp3";
+        if (lowerCt.contains("wav")) return "wav";
+        if (lowerCt.contains("audio/mp4") || lowerCt.contains("m4a")) return "m4a";
+        if (lowerCt.contains("audio/")) return "mp3";
+        return "mp4";
+    }
+
+    private String resolveMediaMimeType(String fileName) {
+        String lower = fileName.toLowerCase();
+        if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+        if (lower.endsWith(".webm")) return "video/webm";
+        if (lower.endsWith(".ogv")) return "video/ogg";
+        if (lower.endsWith(".mov")) return "video/quicktime";
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".wav")) return "audio/wav";
+        if (lower.endsWith(".ogg")) return "audio/ogg";
+        if (lower.endsWith(".m4a")) return "audio/mp4";
+        if (lower.endsWith(".aac")) return "audio/aac";
+        if (lower.endsWith(".flac")) return "audio/flac";
+        return "application/octet-stream";
+    }
+
+    private boolean isLoopbackClient(IHTTPSession session) {
+        String ip = session.getRemoteIpAddress();
+        if (ip == null) return false;
+        String trimmed = ip.trim();
+        return "127.0.0.1".equals(trimmed)
+                || "::1".equals(trimmed)
+                || "0:0:0:0:0:0:0:1".equals(trimmed)
+                || "::ffff:127.0.0.1".equalsIgnoreCase(trimmed);
+    }
+
+    private String extractProvidedPin(IHTTPSession session, String optionalBodyJson) {
+        Map<String, String> headers = session.getHeaders();
+        if (headers != null) {
+            String fromHeader = headers.get("x-admin-pin");
+            if (fromHeader != null && !fromHeader.trim().isEmpty()) {
+                return fromHeader.trim();
+            }
+        }
+        Map<String, List<String>> params = session.getParameters();
+        if (params != null && params.containsKey("pin") && !params.get("pin").isEmpty()) {
+            String fromQuery = params.get("pin").get(0);
+            if (fromQuery != null && !fromQuery.trim().isEmpty()) {
+                return fromQuery.trim();
+            }
+        }
+        if (optionalBodyJson != null && !optionalBodyJson.trim().isEmpty()) {
+            try {
+                JSONObject obj = new JSONObject(optionalBodyJson);
+                String fromBody = obj.optString("pin", "").trim();
+                if (!fromBody.isEmpty()) {
+                    return fromBody;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return "";
+    }
+
+    private static final class AuthOutcome {
+        final AccountStore.Account account;
+        final Response errorResponse;
+
+        AuthOutcome(AccountStore.Account account, Response errorResponse) {
+            this.account = account;
+            this.errorResponse = errorResponse;
+        }
+    }
+
+    private String extractProvidedToken(IHTTPSession session) {
+        Map<String, String> headers = session.getHeaders();
+        if (headers != null) {
+            String tok = headers.get("x-admin-token");
+            if (tok != null && !tok.trim().isEmpty()) {
+                return tok.trim();
+            }
+        }
+        return "";
+    }
+
+    private AccountStore.Account createLocalTvAccount() {
+        return new AccountStore.Account(
+                "local-stb-tv",
+                "stb-tv",
+                "Layar STB Lokal",
+                AccountStore.ROLE_SUPER_ADMIN,
+                AccountStore.Permissions.forRole(AccountStore.ROLE_SUPER_ADMIN, null),
+                "",
+                "",
+                true,
+                0L
+        );
+    }
+
+    private AuthOutcome resolveAuthorizedAccount(IHTTPSession session) {
+        if (isLoopbackClient(session)) {
+            return new AuthOutcome(createLocalTvAccount(), null);
+        }
+
+        String clientIp = session.getRemoteIpAddress();
+        String safeIp = (clientIp != null && !clientIp.trim().isEmpty()) ? clientIp.trim() : "unknown";
+        long now = System.currentTimeMillis();
+        synchronized (pinLockByIp) {
+            PinLockState lockState = pinLockByIp.get(safeIp);
+            if (lockState != null && lockState.lockedUntilMs > now) {
+                long waitSec = Math.max(1, (lockState.lockedUntilMs - now + 999) / 1000);
+                return new AuthOutcome(null, authErrorResponse(
+                        Response.Status.TOO_MANY_REQUESTS,
+                        "Terlalu banyak percobaan login salah. Coba lagi dalam " + waitSec + " detik.",
+                        "RATE_LIMITED"
+                ));
+            }
+        }
+
+        // 1. Cek session token hasil login multi-akun (X-Admin-Token)
+        String token = extractProvidedToken(session);
+        if (!token.isEmpty()) {
+            AccountStore.Account byToken = AccountStore.resolveSession(context, token);
+            if (byToken != null) {
+                return new AuthOutcome(byToken, null);
+            }
+        }
+
+        // 2. Fallback kompatibilitas mundur: X-Admin-Pin
+        String suppliedPin = extractProvidedPin(session, null);
+        if (!suppliedPin.isEmpty()) {
+            AccountStore.Account byPin = AccountStore.authenticateLegacyPin(context, suppliedPin);
+            if (byPin != null) {
+                synchronized (pinLockByIp) {
+                    pinLockByIp.remove(safeIp);
+                }
+                return new AuthOutcome(byPin, null);
+            }
+            recordFailedPinAttempt(safeIp, now);
+            return new AuthOutcome(null, authErrorResponse(
+                    Response.Status.UNAUTHORIZED,
+                    "Sesi berakhir atau PIN Admin salah. Silakan login kembali.",
+                    "INVALID_PIN"
+            ));
+        }
+
+        return new AuthOutcome(null, authErrorResponse(
+                Response.Status.UNAUTHORIZED,
+                "Silakan login dengan akun pengurus STB terlebih dahulu.",
+                "AUTH_REQUIRED"
+        ));
+    }
+
+    private void recordFailedPinAttempt(String safeIp, long now) {
+        synchronized (pinLockByIp) {
+            PinLockState lockState = pinLockByIp.get(safeIp);
+            if (lockState == null) {
+                lockState = new PinLockState();
+                pinLockByIp.put(safeIp, lockState);
+            }
+            lockState.failedAttempts++;
+            if (lockState.failedAttempts >= MAX_FAILED_PIN_ATTEMPTS) {
+                lockState.lockedUntilMs = now + PIN_LOCKOUT_MS;
+                lockState.failedAttempts = 0;
+            }
+        }
+    }
+
+    private Response handleAuthVerify(IHTTPSession session) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        BleProtocol.BleSettings bleSettings = BleProtocol.extractBleSettings(prefs.getString(KEY_CONFIG_JSON, "{}"));
+
+        if (isLoopbackClient(session)) {
+            AccountStore.Account localAcc = createLocalTvAccount();
+            try {
+                return jsonResponse(Response.Status.OK, new JSONObject()
+                        .put("ok", true)
+                        .put("token", "")
+                        .put("user", localAcc.toPublicJson())
+                        .put("mosqueName", bleSettings.mosqueName)
+                        .put("deviceName", bleSettings.deviceName));
+            } catch (Exception e) {
+                return utf8JsonResponse(Response.Status.OK, "{\"ok\":true}");
+            }
+        }
+
+        String clientIp = session.getRemoteIpAddress();
+        String safeIp = (clientIp != null && !clientIp.trim().isEmpty()) ? clientIp.trim() : "unknown";
+        long now = System.currentTimeMillis();
+        synchronized (pinLockByIp) {
+            PinLockState lockState = pinLockByIp.get(safeIp);
+            if (lockState != null && lockState.lockedUntilMs > now) {
+                long waitSec = Math.max(1, (lockState.lockedUntilMs - now + 999) / 1000);
+                return authErrorResponse(
+                        Response.Status.TOO_MANY_REQUESTS,
+                        "Terlalu banyak percobaan login salah. Coba lagi dalam " + waitSec + " detik.",
+                        "RATE_LIMITED"
+                );
+            }
+        }
+
+        String body = "";
+        try {
+            body = readUtf8Body(session);
+        } catch (Exception ignored) {
+        }
+
+        String username = "";
+        String password = "";
+        if (body != null && !body.trim().isEmpty()) {
+            try {
+                JSONObject obj = new JSONObject(body);
+                username = obj.optString("username", "").trim();
+                password = obj.optString("password", "").trim();
+                if (password.isEmpty()) {
+                    password = obj.optString("pin", "").trim();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (password.isEmpty()) {
+            password = extractProvidedPin(session, body);
+        }
+
+        AccountStore.Account authed = !username.isEmpty()
+                ? AccountStore.authenticateCredentials(context, username, password)
+                : AccountStore.authenticateLegacyPin(context, password);
+
+        if (authed == null) {
+            recordFailedPinAttempt(safeIp, now);
+            return authErrorResponse(
+                    Response.Status.UNAUTHORIZED,
+                    !username.isEmpty()
+                            ? "Username atau Password/PIN salah, atau akun sedang dinonaktifkan."
+                            : "PIN Admin salah. Periksa kembali PIN pada pengaturan STB.",
+                    "INVALID_CREDENTIALS"
+            );
+        }
+
+        synchronized (pinLockByIp) {
+            pinLockByIp.remove(safeIp);
+        }
+        String token = AccountStore.createSession(authed);
+        try {
+            JSONObject resp = new JSONObject()
+                    .put("ok", true)
+                    .put("token", token)
+                    .put("user", authed.toPublicJson())
+                    .put("mosqueName", bleSettings.mosqueName)
+                    .put("deviceName", bleSettings.deviceName);
+            String savedConfigRaw = prefs.getString(KEY_CONFIG_JSON, "{}");
+            if (savedConfigRaw != null && !savedConfigRaw.trim().isEmpty()) {
+                try {
+                    JSONObject cfgObj = new JSONObject(savedConfigRaw);
+                    if (cfgObj.length() > 0) {
+                        resp.put("config", cfgObj);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            return jsonResponse(Response.Status.OK, resp);
+        } catch (Exception e) {
+            return utf8JsonResponse(Response.Status.OK, "{\"ok\":true}");
+        }
+    }
+
+    private Response authErrorResponse(Response.Status status, String message, String code) {
+        try {
+            return jsonResponse(status, new JSONObject()
+                    .put("error", message)
+                    .put("code", code));
+        } catch (Exception e) {
+            return utf8JsonResponse(status, "{\"error\":\"Unauthorized\",\"code\":\"AUTH_REQUIRED\"}");
+        }
+    }
+
     private Response withCors(Response res) {
         res.addHeader("Access-Control-Allow-Origin", "*");
-        res.addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        res.addHeader("Access-Control-Allow-Headers", "Content-Type, Accept");
+        res.addHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+        res.addHeader("Access-Control-Allow-Headers", "Content-Type, Accept, Range, X-Media-Filename, X-Admin-Pin, X-Admin-Token");
+        res.addHeader("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length");
         return res;
     }
 
     private Response jsonResponse(Response.Status status, JSONObject payload) {
-        return withCors(newFixedLengthResponse(status, "application/json", payload.toString()));
+        return utf8JsonResponse(status, payload.toString());
     }
 
     private Response errorJsonResponse(Response.Status status, String message) {
         try {
             return jsonResponse(status, new JSONObject().put("error", message));
         } catch (Exception e) {
-            return withCors(newFixedLengthResponse(status, "application/json", "{\"error\":\"Internal error\"}"));
+            return utf8JsonResponse(status, "{\"error\":\"Internal error\"}");
         }
     }
 

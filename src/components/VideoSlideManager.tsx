@@ -16,9 +16,11 @@ import {
 import { VideoSlideItem } from '../types/jws';
 import {
   deleteLocalVideo,
+  deleteStbUploadedMedia,
   extractYoutubeEmbedUrl,
   isSafeHttpUrl,
-  saveLocalVideo,
+  isStbUploadedMediaPath,
+  uploadOrStoreMediaFile,
 } from '../utils/videoStore';
 
 interface VideoSlideManagerProps {
@@ -38,12 +40,14 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
   const [titleInput, setTitleInput] = useState('');
   const [errorText, setErrorText] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState<number>(0);
 
   // Inline source editor state for existing video slides
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editUrlInput, setEditUrlInput] = useState('');
   const [editError, setEditError] = useState('');
   const [editUploading, setEditUploading] = useState(false);
+  const [editUploadPercent, setEditUploadPercent] = useState<number>(0);
 
   const handleUploadLocalVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -63,25 +67,33 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
 
     const id = `vid-${Date.now()}`;
     setUploading(true);
+    setUploadPercent(0);
     try {
-      await saveLocalVideo(id, file);
+      const uploaded = await uploadOrStoreMediaFile(file, id, (pct) => setUploadPercent(pct));
       const cleanName = file.name.replace(/\.[^.]+$/, '');
       const nextItem: VideoSlideItem = {
         id,
         title: cleanName,
-        sourceType: 'local',
-        url: id,
+        sourceType: uploaded.sourceType,
+        url: uploaded.url,
         muted: true,
         playUntilEnd: true,
         durationSeconds: 30,
         enabled: true,
       };
       onChange([...videoSlides, nextItem]);
-      onNotice?.(`Video "${file.name}" berhasil ditambahkan ke daftar slide.`);
-    } catch {
-      setErrorText('Gagal menyimpan file video ke penyimpanan browser.');
+      onNotice?.(
+        uploaded.storedOnStb
+          ? `Video "${file.name}" berhasil diunggah ke STB! Klik Simpan untuk menerapkan ke layar TV.`
+          : `Video "${file.name}" berhasil ditambahkan ke daftar slide.`
+      );
+    } catch (err) {
+      setErrorText(
+        err instanceof Error ? err.message : 'Gagal mengunggah file video ke STB.'
+      );
     } finally {
       setUploading(false);
+      setUploadPercent(0);
     }
   };
 
@@ -122,6 +134,8 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
   const handleRemove = async (item: VideoSlideItem) => {
     if (item.sourceType === 'local') {
       await deleteLocalVideo(item.url);
+    } else if (isStbUploadedMediaPath(item.url)) {
+      await deleteStbUploadedMedia(item.url);
     }
     onChange(videoSlides.filter((v) => v.id !== item.id));
   };
@@ -170,22 +184,34 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
 
     const nextBlobKey = `vid-blob-${Date.now()}`;
     setEditUploading(true);
+    setEditUploadPercent(0);
     try {
-      await saveLocalVideo(nextBlobKey, file);
-      if (item.sourceType === 'local' && item.url && item.url !== nextBlobKey) {
+      const uploaded = await uploadOrStoreMediaFile(file, nextBlobKey, (pct) =>
+        setEditUploadPercent(pct)
+      );
+      if (item.sourceType === 'local' && item.url && item.url !== uploaded.url) {
         await deleteLocalVideo(item.url);
+      } else if (isStbUploadedMediaPath(item.url) && item.url !== uploaded.url) {
+        await deleteStbUploadedMedia(item.url);
       }
       patchItem(item.id, {
-        sourceType: 'local',
-        url: nextBlobKey,
+        sourceType: uploaded.sourceType,
+        url: uploaded.url,
       });
       setEditingId(null);
       setEditUrlInput('');
-      onNotice?.(`Sumber file video "${item.title || 'Slide Video'}" diperbarui ke "${file.name}".`);
-    } catch {
-      setEditError('Gagal menyimpan file video pengganti ke penyimpanan browser.');
+      onNotice?.(
+        uploaded.storedOnStb
+          ? `Video "${file.name}" berhasil diunggah ke STB untuk "${item.title || 'Slide Video'}". Klik Simpan untuk menerapkan.`
+          : `Sumber file video "${item.title || 'Slide Video'}" diperbarui ke "${file.name}".`
+      );
+    } catch (err) {
+      setEditError(
+        err instanceof Error ? err.message : 'Gagal mengunggah file video pengganti ke STB.'
+      );
     } finally {
       setEditUploading(false);
+      setEditUploadPercent(0);
     }
   };
 
@@ -242,7 +268,11 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-700 disabled:opacity-60 text-xs font-medium text-white whitespace-nowrap cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
-            {uploading ? 'Menyimpan...' : 'Unggah Video (MP4 / WebM)'}
+            {uploading
+              ? uploadPercent > 0
+                ? `Mengunggah ke STB (${uploadPercent}%)...`
+                : 'Mengunggah...'
+              : 'Unggah Video (MP4 / WebM)'}
           </button>
         </div>
       </div>
@@ -417,7 +447,11 @@ export const VideoSlideManager: React.FC<VideoSlideManagerProps> = ({
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-xs font-semibold text-white cursor-pointer"
                       >
                         <Upload className="w-3.5 h-3.5" />
-                        {editUploading ? 'Menyimpan...' : 'Pilih File Video Baru'}
+                        {editUploading
+                          ? editUploadPercent > 0
+                            ? `Mengunggah (${editUploadPercent}%)...`
+                            : 'Mengunggah...'
+                          : 'Pilih File Video Baru'}
                       </button>
                     </div>
                   </div>

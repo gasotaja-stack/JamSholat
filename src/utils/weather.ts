@@ -1,3 +1,5 @@
+import { buildQueryString, fetchExternalJson } from './externalFetch';
+
 export type WeatherIconKind =
   | 'sun'
   | 'moon'
@@ -64,7 +66,7 @@ export async function fetchLocalWeather(
   lng: number,
   signal?: AbortSignal
 ): Promise<LocalWeatherData> {
-  const params = new URLSearchParams({
+  const qs = buildQueryString({
     latitude: lat.toFixed(4),
     longitude: lng.toFixed(4),
     current:
@@ -74,15 +76,23 @@ export async function fetchLocalWeather(
     forecast_days: '1',
   });
 
-  const response = await fetch(`https://api.open-meteo.com/v1/forecast?${params.toString()}`, {
+  const json = await fetchExternalJson<{
+    current?: {
+      temperature_2m?: number;
+      apparent_temperature?: number;
+      relative_humidity_2m?: number;
+      wind_speed_10m?: number;
+      is_day?: number;
+      weather_code?: number;
+    };
+    daily?: {
+      temperature_2m_max?: number[];
+      temperature_2m_min?: number[];
+    };
+  }>(`https://api.open-meteo.com/v1/forecast?${qs}`, {
     signal,
   });
 
-  if (!response.ok) {
-    throw new Error(`Weather API error: ${response.status}`);
-  }
-
-  const json = await response.json();
   const current = json.current;
   const daily = json.daily;
 
