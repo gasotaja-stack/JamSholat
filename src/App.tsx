@@ -684,7 +684,7 @@ export default function App() {
                 {config.mosqueAddress}
               </p>
             </div>
-            <div className="sm:text-right flex flex-col sm:items-end justify-center shrink-0">
+            <div className="sm:text-right flex flex-col sm:items-end justify-center shrink-0 leading-tight gap-0.5">
               <p
                 style={customStyle.enabled ? customStyle.primaryText : undefined}
                 className={`${headerScale.date} font-semibold truncate ${theme.primaryText}`}
@@ -693,9 +693,18 @@ export default function App() {
               </p>
               <p
                 style={customStyle.enabled ? customStyle.mutedText : undefined}
-                className={`${headerScale.subdate} ${theme.secondaryText}`}
+                className={`${headerScale.subdate} truncate ${theme.secondaryText}`}
               >
                 {hijriInfo.formatted}
+              </p>
+              <p
+                style={{
+                  ...clockFontStyle,
+                  ...(customStyle.enabled ? customStyle.accentText : undefined),
+                }}
+                className={`tabular-clock font-semibold truncate ${headerScale.subdate} ${theme.accentText}`}
+              >
+                Menuju {phaseState.nextPrayer.label} -{formatCountdown(phaseState.secondsRemaining)}
               </p>
             </div>
           </div>
@@ -748,32 +757,29 @@ export default function App() {
               </p>
             </div>
 
-            {/* Right: Dual Calendar + Countdown to Next Prayer */}
-            <div className="md:col-span-4 md:text-right flex flex-col md:items-end justify-center min-w-0">
+            {/* Right: Dual Calendar + Countdown to Next Prayer (Selalu 3 Baris) */}
+            <div className="md:col-span-4 md:text-right flex flex-col md:items-end justify-center min-w-0 leading-tight gap-0.5">
               <p
                 style={customStyle.enabled ? customStyle.primaryText : undefined}
                 className={`${headerScale.date} font-semibold truncate ${theme.primaryText}`}
               >
                 {gregorianLabel}
               </p>
-              <div
+              <p
                 style={customStyle.enabled ? customStyle.mutedText : undefined}
-                className={`flex flex-wrap items-center md:justify-end gap-x-2 gap-y-0.5 ${headerScale.subdate} mt-0.5 ${theme.secondaryText}`}
+                className={`${headerScale.subdate} truncate ${theme.secondaryText}`}
               >
-                <span>{hijriInfo.formatted}</span>
-                <span aria-hidden="true" className="opacity-50">
-                  ·
-                </span>
-                <span
-                  style={{
-                    ...clockFontStyle,
-                    ...(customStyle.enabled ? customStyle.accentText : undefined),
-                  }}
-                  className={`tabular-clock font-semibold ${theme.accentText}`}
-                >
-                  Menuju {phaseState.nextPrayer.label} -{formatCountdown(phaseState.secondsRemaining)}
-                </span>
-              </div>
+                {hijriInfo.formatted}
+              </p>
+              <p
+                style={{
+                  ...clockFontStyle,
+                  ...(customStyle.enabled ? customStyle.accentText : undefined),
+                }}
+                className={`tabular-clock font-semibold truncate ${headerScale.subdate} ${theme.accentText}`}
+              >
+                Menuju {phaseState.nextPrayer.label} -{formatCountdown(phaseState.secondsRemaining)}
+              </p>
             </div>
           </div>
         </header>

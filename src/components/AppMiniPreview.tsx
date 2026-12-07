@@ -703,7 +703,7 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
                     {previewConfig.mosqueAddress || 'Alamat Masjid'}
                   </p>
                 </div>
-                <div className="text-right shrink-0">
+                <div className="text-right shrink-0 flex flex-col items-end justify-center leading-tight gap-0.5">
                   <p
                     style={customStyle.enabled ? customStyle.primaryText : undefined}
                     className={`${headerScale.date} font-semibold ${theme.primaryText}`}
@@ -715,6 +715,16 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
                     className={`${headerScale.subdate} ${theme.secondaryText}`}
                   >
                     {hijriInfo.formatted}
+                  </p>
+                  <p
+                    style={{
+                      ...clockFontStyle,
+                      ...(customStyle.enabled ? customStyle.accentText : undefined),
+                    }}
+                    className={`tabular-clock font-semibold ${headerScale.subdate} ${theme.accentText}`}
+                  >
+                    Menuju {phaseState.nextPrayer.label} -
+                    {formatCountdown(phaseState.secondsRemaining)}
                   </p>
                 </div>
               </div>
@@ -764,32 +774,29 @@ export const AppMiniPreview: React.FC<AppMiniPreviewProps> = ({
                     </p>
                   </div>
 
-                  <div className="col-span-4 text-right flex flex-col items-end justify-center min-w-0">
+                  <div className="col-span-4 text-right flex flex-col items-end justify-center min-w-0 leading-tight gap-0.5">
                     <p
                       style={customStyle.enabled ? customStyle.primaryText : undefined}
                       className={`${headerScale.date} font-semibold truncate ${theme.primaryText}`}
                     >
                       {gregorianLabel}
                     </p>
-                    <div
+                    <p
                       style={customStyle.enabled ? customStyle.mutedText : undefined}
-                      className={`flex items-center justify-end gap-x-2 ${headerScale.subdate} mt-0.5 ${theme.secondaryText}`}
+                      className={`${headerScale.subdate} truncate ${theme.secondaryText}`}
                     >
-                      <span>{hijriInfo.formatted}</span>
-                      <span aria-hidden="true" className="opacity-50">
-                        ·
-                      </span>
-                      <span
-                        style={{
-                          ...clockFontStyle,
-                          ...(customStyle.enabled ? customStyle.accentText : undefined),
-                        }}
-                        className={`tabular-clock font-semibold ${theme.accentText}`}
-                      >
-                        Menuju {phaseState.nextPrayer.label} -
-                        {formatCountdown(phaseState.secondsRemaining)}
-                      </span>
-                    </div>
+                      {hijriInfo.formatted}
+                    </p>
+                    <p
+                      style={{
+                        ...clockFontStyle,
+                        ...(customStyle.enabled ? customStyle.accentText : undefined),
+                      }}
+                      className={`tabular-clock font-semibold truncate ${headerScale.subdate} ${theme.accentText}`}
+                    >
+                      Menuju {phaseState.nextPrayer.label} -
+                      {formatCountdown(phaseState.secondsRemaining)}
+                    </p>
                   </div>
                 </div>
               </div>
